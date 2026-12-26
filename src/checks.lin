@@ -1,0 +1,148 @@
+import std.fs
+import std.ffi as sffi
+import godot
+import std.os
+import std.time
+import std.strings
+
+fun Fixture(dir: String) -> String {
+    let cfg = dir+"/Config/Common"
+    _ = fs.EnsureDir(cfg)
+    let path = dir+"/Sample.bytes"
+    let b: List[U8] = []
+    for _ in 0..(Offset(80*42)+36) { b.Push(0) }
+    b[3] = 80
+    b[7] = 42
+    for i in 0..(80*42) { b[Offset(i)] = 2 }
+    _ = fs.WriteBytes(path,b.AsSlice())
+    _ = fs.WriteText(cfg+"/TerrainEditConfig.txt","1\t1\t-\t荒漠\t-1\t0\t-\t-\t-\t1\t-\t-\txiliang\n2\t1\t-\t平原\t-1\t0\t-\t-\t-\t1\t-\t-\tpingyuan\n72\t4\t-\t河流\t-1\t3\t-\t-\t-\t2\t-\t-\theliuX\n")
+    path
+}
+fun RoundTrip(dir: String, path: String, output: String) -> Bool {
+    let d = OpenDoc(dir,path)
+    Println("MAP_READ "+path+" "+d.width.ToString()+"x"+d.height.ToString()+" "+d.profile+" cities="+d.cities.Len().ToString()+" "+d.error)
+    if d.error != "" || d.brushes.Len() < 2 { return false }
+    let pos = Index(d,31,21)
+    if pos < 0 || Nearest(d,31.5,DY*21.0) != pos { return false }
+    let id: I64 = if d.data[Offset(pos)] == 1 { 2 } else { 1 }
+    let terrain = match d.tiles.Get(id) { .Some(t) => t; .None => return false }
+    let before = Fields(d,pos)
+    Stamp(d,pos,2,terrain,0,false)
+    Finish(d,true)
+    if Fields(d,pos) != before { return false }
+    Stamp(d,pos,2,terrain,0,false)
+    Finish(d,false)
+    if d.cursor != 1 || Fields(d,pos) == before { return false }
+    Undo(d)
+    match fs.ReadBytes(path) {
+        .Ok(b) => { if !SameBytes(d.data,b) { return false } }
+        .Err(_) => return false
+    }
+    Redo(d)
+    if SaveDoc(d,path) == "" { return false }
+    let save = SaveDoc(d,output)
+    if save != "" { Println(save); return false }
+    let again = OpenDoc(dir,output)
+    if again.error != "" || again.profile != d.profile || Fields(again,pos) == before || !SameBytes(d.data,again.data) { return false }
+    Println("MAP_VERIFIED "+output+" changed="+d.edits[0].Len().ToString())
+    true
+}
+fun FileChecks(dir: String) -> Bool {
+    let path = dir+"/Sample.bytes"
+    let d = OpenDoc(dir,path)
+    let river = match d.tiles.Get(72) { .Some(t) => t; .None => return false }
+    let copy = dir+"/副本.bytes"
+    let p = Offset(0)
+    Stamp(d,0,1,river,0,false)
+    Finish(d,false)
+    if d.data[p+1] != 72 || d.data[p+2] != 3 || d.data[p+4] != 4 || d.edits[0].Len() != 3 { return false }
+    if SaveDoc(d,copy) != "" { return false }
+    Undo(d)
+    if SaveDoc(d,copy) != "" || !SameBytes(d.data,OpenDoc(dir,copy).data) { return false }
+    Redo(d)
+    if SaveDoc(d,dir+"/nonexistent/file.bytes") == "" || d.saved == d.cursor { return false }
+    _ = fs.WriteText(copy,"external")
+    if SaveDoc(d,copy) == "" || ReadText(copy) != "external" || d.saved == d.cursor { return false }
+    if OpenDoc(dir,copy).error == "" { return false }
+    let broken = dir+"/truncated.bytes"
+    _ = fs.WriteBytes(broken,d.data.AsSlice()[0..(d.data.Len()-1)])
+    if OpenDoc(dir,broken).error == "" { return false }
+    let data = d.data
+    data[Offset(80*42)] = 255
+    _ = fs.WriteBytes(broken,data.AsSlice())
+    if OpenDoc(dir,broken).error == "" { return false }
+    Println("MAP_FILE_GUARDS_OK")
+    true
+}
+fun CheckSource(dir: String, name: String) -> Bool {
+    let d = OpenDoc(dir,dir+"/ConfigData/Data/"+name)
+    Println("MAP_SOURCE "+name+" profile="+d.profile+" brushes="+d.brushes.Len().ToString()+" "+d.error)
+    d.error == "" && d.brushes.Len() > 0
+}
+fun RunChecks() -> Bool {
+    let base = os.Env("MAP_TEST")+"/checks_"+time.NowNanos().ToString()
+    let client = os.Env("MAP_CLIENT").Replace("\\","/")
+    if !RoundTrip(base,Fixture(base),base+"/edited.bytes") { return false }
+    if !FileChecks(base) { return false }
+    if client != "" {
+        let dir = client+"/Assets/WorldMapEditor"
+        let maps = MapFiles(dir)
+        if maps.Len() == 0 { return false }
+        for file in maps {
+            if file == "Map_World_02.bytes" || file == "Map_World_3001.bytes" {
+                if !RoundTrip(dir,dir+"/ConfigData/Data/"+file,base+"/"+Stem(file)+"_test.bytes") { return false }
+            } else if !CheckSource(dir,file) { return false }
+        }
+        Println("MAP_CATALOG_OK "+maps.Len().ToString())
+    }
+    true
+}
+
+fun Mouse(w: ^Workspace, down: Bool, x: F64, y: F64) {
+    let e = godot.NewObject("InputEventMouseButton")
+    _ = e.Set("button_index",godot.Int(1))
+    _ = e.Set("position",godot.XY(x,y))
+    _ = e.Set("pressed",godot.Flag(down))
+    _ = Node(w,"Canvas").EmitSignal("gui_input",e)
+}
+fun CheckUI(w: ^Workspace) -> Bool {
+    let d = w.doc
+    if d.width == 0 || !godot.Obj(w.root).Call("is_visible_in_tree").Boolean() || w.scale <= 0.0 || !w.drawn || w.overview.ticket == 0 { Println("MAP_PANEL_HIDDEN"); return false }
+    let canvas = Node(w,"Canvas")
+    let size = canvas.Get("size").Position()
+    Println("MAP_CANVAS "+size.x.ToString()+" x "+size.y.ToString())
+    _ = Node(w,"Search").EmitSignal("text_submitted",godot.Str("31,21"))
+    let pos = Index(d,31,21)
+    if pos < 0 || w.hover != pos { Println("MAP_SEARCH_FAILED"); return false }
+    let before = Fields(d,pos)
+    _ = Node(w,"Palette").EmitSignal("item_selected",godot.Int(if d.data[Offset(pos)] == 1 { 1 } else { 0 }))
+    let x = size.x as F64*0.5
+    let y = size.y as F64*0.5
+    Mouse(w,true,x,y)
+    let move = godot.NewObject("InputEventMouseMotion")
+    _ = move.Set("position",godot.XY(x+120.0,y))
+    _ = canvas.EmitSignal("gui_input",move)
+    Mouse(w,false,x+120.0,y)
+    if Fields(d,pos) == before || d.cursor != 1 { Println("MAP_BRUSH_FAILED"); return false }
+    _ = Node(w,"Undo").EmitSignal("pressed")
+    if Fields(d,pos) != before { return false }
+    _ = Node(w,"Redo").EmitSignal("pressed")
+    _ = Node(w,"Save").EmitSignal("pressed")
+    if d.dest != w.home+"/"+Stem(d.source)+"_edit.bytes" || d.saved != 1 { Println("MAP_SAVE_FAILED"); return false }
+    // Opening replaces the workspace's last reference to this document.
+    // Root the old one explicitly across the reentrant native callback.
+    let prev = sffi.GcHandle.New(d)
+    defer { _ = prev.Free() }
+    _ = Node(w,"OpenFile").EmitSignal("file_selected",godot.Str(d.dest))
+    let original = match prev.Get[Doc]() { .Some(doc) => doc; .None => return false }
+    if w.doc.source != original.dest || w.doc.dest != original.dest { Println("MAP_UI_PATH "+w.doc.source); return false }
+    if !SameBytes(original.data,w.doc.data) { Println("MAP_UI_CONTENT"); return false }
+    if os.Env("MAP_CLIENT") != "" && w.missing != 0 { Println("MAP_UI_MISSING_ASSETS"); return false }
+    if w.doc.cities.Len() > 0 {
+        let city = w.doc.cities[0]
+        Search(w,city.id.ToString())
+        if w.hover != city.at { Println("MAP_UI_CITY_SEARCH"); return false }
+    }
+    Println("MAP_UI_VERIFIED "+w.doc.source)
+    true
+}

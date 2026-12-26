@@ -1,0 +1,162 @@
+[gd_scene format=3]
+
+[node name="MapWorkspace" type="VBoxContainer"]
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_constants/separation = 7
+
+[node name="Files" type="HFlowContainer" parent="."]
+
+[node name="Project" type="Button" parent="Files" groups=["@lin"]]
+text = "项目"
+tooltip_text = "选择 Unity client 根目录"
+
+[node name="Maps" type="OptionButton" parent="Files" groups=["@lin"]]
+custom_minimum_size = Vector2(166, 0)
+fit_to_longest_item = false
+tooltip_text = "选择主图，切换前检查未保存的修改"
+
+[node name="Browse" type="Button" parent="Files" groups=["@lin"]]
+text = "打开副本"
+tooltip_text = "选择当前项目的 .bytes 工作副本"
+
+[node name="Save" type="Button" parent="Files" groups=["@lin"]]
+text = "保存"
+tooltip_text = "Ctrl+S   首次保存自动创建工作副本"
+theme_override_colors/font_color = Color(0.4, 0.91, 0.8, 1)
+
+[node name="SaveAs" type="Button" parent="Files" groups=["@lin"]]
+text = "另存为"
+
+[node name="Undo" type="Button" parent="Files" groups=["@lin"]]
+text = "撤销"
+tooltip_text = "Ctrl+Z"
+
+[node name="Redo" type="Button" parent="Files" groups=["@lin"]]
+text = "重做"
+tooltip_text = "Ctrl+Y"
+
+[node name="Layer" type="OptionButton" parent="Files" groups=["@lin"]]
+tooltip_text = "切换显示图层。地表位于资源与山河下方"
+
+[node name="Folder" type="Button" parent="Files" groups=["@lin"]]
+text = "副本目录"
+tooltip_text = "打开当前工作副本所在的文件夹"
+
+[node name="Center" type="HBoxContainer" parent="."]
+size_flags_vertical = 3
+theme_override_constants/separation = 8
+
+[node name="Side" type="VBoxContainer" parent="Center"]
+custom_minimum_size = Vector2(218, 0)
+theme_override_constants/separation = 6
+
+[node name="Search" type="LineEdit" parent="Center/Side" groups=["@lin"]]
+placeholder_text = "坐标 x,y / 城名 / ID"
+tooltip_text = "按回车定位，再按回车跳到下个匹配"
+
+[node name="Mini" type="Control" parent="Center/Side" groups=["@lin"]]
+custom_minimum_size = Vector2(0, 166)
+clip_contents = true
+mouse_default_cursor_shape = 2
+tooltip_text = "点击小地图定位"
+
+[node name="Zoom" type="HBoxContainer" parent="Center/Side"]
+
+[node name="Out" type="Button" parent="Center/Side/Zoom" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "−"
+
+[node name="Overview" type="Button" parent="Center/Side/Zoom" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "全图"
+
+[node name="In" type="Button" parent="Center/Side/Zoom" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "+"
+
+[node name="Tools" type="HBoxContainer" parent="Center/Side"]
+
+[node name="View" type="Button" parent="Center/Side/Tools" groups=["@lin"]]
+size_flags_horizontal = 3
+toggle_mode = true
+text = "查看"
+tooltip_text = "左键拖动平移"
+
+[node name="Paint" type="Button" parent="Center/Side/Tools" groups=["@lin"]]
+size_flags_horizontal = 3
+toggle_mode = true
+text = "画笔"
+tooltip_text = "左键绘制，Alt+左键取样"
+
+[node name="Erase" type="Button" parent="Center/Side/Tools" groups=["@lin"]]
+size_flags_horizontal = 3
+toggle_mode = true
+text = "擦除"
+tooltip_text = "仅擦除选中的图层"
+
+[node name="Brush" type="HBoxContainer" parent="Center/Side"]
+
+[node name="Radius" type="OptionButton" parent="Center/Side/Brush" groups=["@lin"]]
+size_flags_horizontal = 3
+tooltip_text = "笔刷覆盖格数"
+
+[node name="Level" type="OptionButton" parent="Center/Side/Brush" groups=["@lin"]]
+size_flags_horizontal = 3
+tooltip_text = "资源等级"
+
+[node name="Palette" type="ItemList" parent="Center/Side" groups=["@lin"]]
+size_flags_vertical = 3
+fixed_icon_size = Vector2i(30, 30)
+allow_reselect = true
+theme_override_constants/v_separation = 4
+
+[node name="Stage" type="VBoxContainer" parent="Center"]
+size_flags_horizontal = 3
+
+[node name="Document" type="Label" parent="Center/Stage" groups=["@lin"]]
+text = "选择项目，打开策划主图"
+theme_override_colors/font_color = Color(0.51, 0.86, 0.82, 1)
+clip_text = true
+text_overrun_behavior = 3
+
+[node name="Canvas" type="Control" parent="Center/Stage" groups=["@lin"]]
+size_flags_horizontal = 3
+size_flags_vertical = 3
+clip_contents = true
+focus_mode = 2
+mouse_default_cursor_shape = 3
+texture_filter = 2
+
+[node name="Inspect" type="Label" parent="Center/Stage" groups=["@lin"]]
+clip_text = true
+text = "滚轮缩放   右键平移   Alt 取样   Esc 取消"
+
+[node name="Status" type="Label" parent="." groups=["@lin"]]
+theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
+clip_text = true
+text_overrun_behavior = 3
+text = "选择 client，直接读取原项目的地图和配置"
+
+[node name="Choose" type="FileDialog" parent="." groups=["@lin"]]
+access = 2
+file_mode = 2
+use_native_dialog = true
+
+[node name="OpenFile" type="FileDialog" parent="." groups=["@lin"]]
+access = 2
+file_mode = 0
+use_native_dialog = true
+filters = PackedStringArray("*.bytes ; 策划主图")
+
+[node name="Destination" type="FileDialog" parent="." groups=["@lin"]]
+access = 2
+file_mode = 4
+use_native_dialog = true
+filters = PackedStringArray("*.bytes ; 工作副本")
+
+[node name="Discard" type="ConfirmationDialog" parent="." groups=["@lin"]]
+title = "有未保存的修改"
+dialog_text = "放弃当前修改并切换地图？"
+ok_button_text = "放弃修改"
+cancel_button_text = "返回编辑"

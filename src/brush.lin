@@ -1,0 +1,118 @@
+//! Odd rows shift to the right. The projection flips Y for Godot.
+const DY = 0.8660254037844386
+fun WorldX(x: I64, y: I64) -> F64 { x as F64 + (y & 1) as F64*0.5 }
+fun Index(d: ^Doc, x: I64, y: I64) -> I64 {
+    if x < 0 || x >= d.width || y < 0 || y >= d.height { return -1 }
+    y*d.width+x
+}
+fun Nearest(d: ^Doc, x: F64, y: F64) -> I64 {
+    let row = (y/DY+1.5) as I64 - 1
+    var best: I64 = -1
+    var dist: F64 = 1.0
+    for j in (row-1)..(row+2) {
+        let i = (x-WorldX(0,j)+1.5) as I64 - 1
+        let dx = WorldX(i,j)-x
+        let dy = j as F64*DY-y
+        if dx*dx+dy*dy < dist {
+            dist = dx*dx+dy*dy
+            best = Index(d,i,j)
+        }
+    }
+    best
+}
+fun Fields(d: ^Doc, at: I64) -> I64 {
+    let p = Offset(at)
+    var bits: I64 = 0
+    for i in 0..6 { bits = bits | (d.data[p+i] as I64 << (i*8)) }
+    bits
+}
+fun PutFields(d: ^Doc, at: I64, bits: I64) {
+    let p = Offset(at)
+    for i in 0..6 { d.data[p+i] = ((bits >> (8*i)) & 255) as U8 }
+}
+fun Layer(b: List[U8], p: I64) -> I64 {
+    if b[p+3] != 0 { return b[p+3] as I64 }
+    if b[p+1] != 0 { return b[p+1] as I64 }
+    if b[p+6] != 0 { return b[p+6] as I64 }
+    b[p] as I64
+}
+fun Protected(d: ^Doc, at: I64) -> Bool {
+    let p = Offset(at)
+    if d.data[p+6] != 0 || (d.locked.Get(at) ?? false) { return true }
+    for i in 31..47 { if d.data[p+i] != 0 { return true } }
+    false
+}
+
+// The eraser affects only the selected layer. Do not silently delete
+// buildings, buff points, custom mountains or roads when painting obstacles.
+fun Paint(d: ^Doc, at: I64, t: Terrain, level: I64, erase: Bool) -> Bool {
+    if at < 0 || at >= d.width*d.height { return false }
+    let p = Offset(at)
+    let b = d.data
+    let before = Fields(d,at)
+    let id = if erase { 0 as U8 } else { t.id as U8 }
+    if t.kind == 1 {
+        b[p] = id
+    } else {
+        if Protected(d,at) { return false }
+        if t.kind == 2 {
+            if b[p+1] != 0 { return false }
+            var allowed = erase
+            for value in t.levels { if value == level { allowed = true } }
+            if !allowed { return false }
+            b[p+3] = id
+            b[p+5] = if erase { 0 } else { level as U8 }
+        } else if t.kind == 3 || t.kind == 4 {
+            if erase && b[p+1] == 0 { return false }
+            b[p+1] = id
+            b[p+2] = if erase { 0 } else { t.obstacle as U8 }
+            if !erase && b[p+3] != 0 { b[p+3] = 0; b[p+5] = 0 }
+        } else { return false }
+        let top = if b[p+3] != 0 { b[p+3] } else { b[p+1] }
+        if top == 0 { b[p+4] = 0 } else if let .Some(rule) = d.tiles.Get(top as I64) {
+            b[p+4] = rule.kind as U8
+        } else { PutFields(d,at,before); return false }
+    }
+    let after = Fields(d,at)
+    if after == before { return false }
+    d.current.Push(Delta{at:at;before:before;after:after})
+    true
+}
+fun Stamp(d: ^Doc, at: I64, radius: I64, t: Terrain, level: I64, erase: Bool) {
+    if at < 0 { return }
+    let y = at/d.width
+    let q = at%d.width-y/2
+    for dy in (-radius)..(radius+1) {
+        for dx in (-radius)..(radius+1) {
+            if dx+dy < -radius || dx+dy > radius { continue }
+            let i = Index(d,q+dx+(y+dy)/2,y+dy)
+            _ = Paint(d,i,t,level,erase)
+        }
+    }
+}
+fun Restore(d: ^Doc, changes: List[Delta]) {
+    for i in 0..changes.Len() {
+        let c = changes[changes.Len()-1-i]
+        PutFields(d,c.at,c.before)
+    }
+}
+fun Finish(d: ^Doc, cancel: Bool) {
+    if d.current.Len() == 0 { return }
+    if cancel { Restore(d,d.current) } else {
+        if d.saved > d.cursor { d.saved = -1 }
+        for d.edits.Len() > d.cursor { _ = d.edits.Pop() }
+        d.edits.Push(d.current)
+        d.cursor += 1
+    }
+    d.current = []
+}
+fun Undo(d: ^Doc) {
+    if d.cursor <= 0 { return }
+    d.cursor -= 1
+    Restore(d,d.edits[d.cursor])
+}
+fun Redo(d: ^Doc) {
+    if d.cursor >= d.edits.Len() { return }
+    for c in d.edits[d.cursor] { PutFields(d,c.at,c.after) }
+    d.cursor += 1
+}

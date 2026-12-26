@@ -1,0 +1,294 @@
+import godot
+import std.fs
+import std.os
+import std.strings
+import std.time
+import std.json
+import std.hash
+
+fun Refresh(w: ^Workspace) {
+    let d = w.doc
+    let loaded = d.width > 0
+    godot.EditorDirty(d.cursor != d.saved)
+    let locked = d.brushes.Len() == 0
+    for name in ["Paint","Erase","Save","SaveAs","Radius"] {
+        _ = Node(w,name).Set("disabled",godot.Flag(locked))
+    }
+    _ = Node(w,"Browse").Set("disabled",godot.Flag(w.dir == ""))
+    _ = Node(w,"Undo").Set("disabled",godot.Flag(d.cursor == 0))
+    _ = Node(w,"Redo").Set("disabled",godot.Flag(d.cursor >= d.edits.Len()))
+    var i: I64 = 0
+    for name in ["View","Paint","Erase"] {
+        _ = Node(w,name).Call("set_pressed_no_signal",godot.Flag(i == w.mode))
+        i += 1
+    }
+    if !loaded { return }
+    let path = if d.dest != "" { d.dest } else { d.source }
+    let mark = if d.cursor != d.saved { "●  " } else { "" }
+    let label = if d.dest == "" { "   原图保护" } else { "   工作副本" }
+    let ro = if locked { "   只读" } else { "" }
+    Label(w,"Document",mark+Stem(path)+"    "+d.width.ToString()+" × "+d.height.ToString()+"    配置 "+d.profile+label+ro)
+    _ = Node(w,"Document").Set("tooltip_text",godot.Str(path))
+}
+fun Redraw(w: ^Workspace) {
+    _ = Node(w,"Canvas").Call("queue_redraw")
+    _ = Node(w,"Mini").Call("queue_redraw")
+}
+fun Tool(w: ^Workspace, mode: I64) {
+    w.mode = if w.doc.brushes.Len() == 0 { 0 } else { mode }
+    if w.mode != 0 {
+        if let .Some(t) = w.doc.tiles.Get(w.brush) { GroundLayer(w,t.kind == 1) }
+    }
+    Refresh(w)
+    Redraw(w)
+    _ = Node(w,"Canvas").Call("grab_focus")
+    if w.mode == 0 { Status(w,"左键或右键平移   滚轮缩放   点击地形开始绘制") }
+    if w.mode == 1 { Status(w,"左键绘制   Alt + 左键取样   右键平移   Esc 取消本笔   山河覆盖资源，地表独立保留") }
+    if w.mode == 2 { Status(w,"左键擦除所选图层   城池、道路和关联对象受保护") }
+}
+fun GroundLayer(w: ^Workspace, ground: Bool) {
+    if w.ground == ground { return }
+    w.ground = ground
+    _ = Node(w,"Layer").Call("select",godot.Int(if ground { 1 } else { 0 }))
+    BuildOverview(w)
+    Redraw(w)
+}
+fun SelectBrush(w: ^Workspace, index: I64) {
+    if index < 0 || index >= w.doc.brushes.Len() { return }
+    w.brush = w.doc.brushes[index]
+    let list = Node(w,"Palette")
+    _ = list.Call("select",godot.Int(index))
+    _ = list.Call("ensure_current_is_visible")
+    let level = Node(w,"Level")
+    _ = level.Call("clear")
+    w.level = 0
+    if let .Some(t) = w.doc.tiles.Get(w.brush) {
+        for n in t.levels {
+            if w.level == 0 { w.level = n }
+            _ = level.Call("add_item",godot.Str("Lv. "+n.ToString()),godot.Int(n))
+        }
+    }
+    _ = level.Set("visible",godot.Flag(w.level > 0))
+}
+fun MapFiles(dir: String) -> List[String] {
+    let maps: List[String] = []
+    for file in Entries(dir+"/ConfigData/Data") {
+        if file.EndsWith(".bytes") && !file.EndsWith("_Client.bytes") && !file.EndsWith("_Server.bytes") { maps.Push(file) }
+    }
+    return maps
+}
+fun Remember(w: ^Workspace) {
+    if os.Env("MAP_TEST") != "" || w.home == "" { return }
+    let d = w.doc
+    let path = if d.dest != "" { d.dest } else { d.source }
+    _ = fs.WriteText(w.home+"/recent.txt",w.dir+"\n"+path)
+}
+fun ShowDoc(w: ^Workspace, dir: String, path: String) {
+    let d = OpenDoc(dir,path)
+    if d.error != "" { Status(w,d.error+"  "+FilePart(path)); return }
+    Unload(w)
+    w.doc = d
+    // Only the plugin's own working folder can resume in-place editing.
+    if path == w.home+"/"+FilePart(path) {
+        if let .Ok(meta) = json.Parse(ReadText(path+".editor.json")) {
+            if (meta.GetStr("linMapCopy") ?? "") == FilePart(path) {
+                d.dest = path
+                d.fingerprint = hash.Fnv1a64(d.data.AsSlice())
+            }
+        }
+    }
+    w.ground = false
+    _ = Node(w,"Layer").Call("select",godot.Int(0))
+    w.dir = dir
+    w.mode = 0
+    w.drag = 0
+    w.hover = -1
+    w.query = ""
+    w.maps = MapFiles(dir)
+    let list = Node(w,"Maps")
+    _ = list.Call("clear")
+    var pick: I64 = -1
+    for i in 0..w.maps.Len() {
+        let mark = godot.Mark()
+        _ = list.Call("add_item",godot.Str(Stem(w.maps[i])))
+        if path == dir+"/ConfigData/Data/"+w.maps[i] { pick = i }
+        godot.ReleaseTo(mark)
+    }
+    _ = list.Call("select",godot.Int(pick))
+    if pick < 0 { _ = list.Set("text",godot.Str("切换主图")) }
+    _ = Node(w,"Project").Set("tooltip_text",godot.Str(dir))
+    let palette = Node(w,"Palette")
+    _ = palette.Call("clear")
+    LoadTextures(w)
+    for id in d.brushes {
+        if let .Some(t) = d.tiles.Get(id) {
+            let group = if t.kind == 1 { "地表" } else if t.kind == 2 { "资源" } else { "地形" }
+            _ = palette.Call("add_item",godot.Str(group+"   "+t.title),Texture(w,id))
+        }
+    }
+    SelectBrush(w,0)
+    BuildOverview(w)
+    Fit(w)
+    Refresh(w)
+    Redraw(w)
+    Remember(w)
+    Label(w,"Inspect","滚轮缩放   右键平移   Alt 取样   Esc 取消")
+    if d.brushes.Len() == 0 { Status(w,"缺少地形配置，当前只读。请检查 Config 和 .editor.json") } else if w.missing > 0 {
+        Status(w,"缺少 "+w.missing.ToString()+" 张图块，已用颜色标记。请检查 Tiles 和图像资源")
+    } else { Status(w,"已载入 "+d.cities.Len().ToString()+" 座城池    双击画布放大，或搜索坐标和城名") }
+    Println("MAP_OPENED "+FilePart(path)+" tiles="+d.brushes.Len().ToString()+" missing="+w.missing.ToString())
+}
+fun SwitchTo(w: ^Workspace, dir: String, path: String) {
+    if w.doc.cursor != w.doc.saved {
+        w.pendingDir = dir
+        w.pending = path
+        _ = Node(w,"Discard").Call("popup_centered")
+    } else { ShowDoc(w,dir,path) }
+}
+fun Project(w: ^Workspace, client: String, recent: String) {
+    var dir = client.Replace("\\","/")
+    if !fs.IsDir(dir+"/ConfigData/Data") { dir += "/Assets/WorldMapEditor" }
+    let names = MapFiles(dir)
+    if names.Len() < 1 { Status(w,"没有找到主图。请选择包含 Assets/WorldMapEditor 的 client 目录"); return }
+    let path = if recent != "" && fs.Exists(recent) { recent } else { dir+"/ConfigData/Data/"+names[0] }
+    SwitchTo(w,dir,path)
+}
+fun Save(w: ^Workspace, target: String) {
+    let path = if target.EndsWith(".bytes") { target } else { target+".bytes" }
+    let problem = SaveDoc(w.doc,path)
+    if problem != "" { Status(w,problem); return }
+    Refresh(w)
+    Remember(w)
+    Status(w,"已保存并校验   "+path)
+}
+fun SaveWorkingCopy(w: ^Workspace) {
+    if w.doc.brushes.Len() == 0 { return }
+    if w.doc.dest != "" { Save(w,w.doc.dest); return }
+    let base = w.home+"/"+Stem(w.doc.source)+"_edit"
+    var path = base+".bytes"
+    var seq: I64 = 1
+    for fs.Exists(path) || fs.Exists(path+".editor.json") {
+        seq += 1
+        path = base+"_"+seq.ToString()+".bytes"
+    }
+    Save(w,path)
+}
+fun SaveDialog(w: ^Workspace, other: Bool) {
+    if w.doc.brushes.Len() == 0 { return }
+    if !other { SaveWorkingCopy(w); return }
+    let chooser = Node(w,"Destination")
+    _ = chooser.Set("title",godot.Str("保存工作副本 · 请选择新文件名"))
+    _ = chooser.Set("current_dir",godot.Str(WorkDir(w)))
+    _ = chooser.Set("current_file",godot.Str(Stem(w.doc.source)+"_edit.bytes"))
+    _ = chooser.Call("popup_centered_ratio",godot.Real(0.75))
+}
+fun WorkDir(w: ^Workspace) -> String {
+    let path = w.doc.dest
+    if path == "" { return w.home }
+    path.Slice(0,path.Len()-FilePart(path).Len())
+}
+fun Search(w: ^Workspace, input: String) {
+    let s = input.Trim()
+    let d = w.doc
+    if d.width < 1 || s == "" { return }
+    let parts = s.Replace("，",",").Replace(" ",",").Split(",")
+    var p: I64 = -1
+    var hint = ""
+    if parts.Len() >= 2 {
+        p = Index(d,I64.Parse(parts[0]) ?? -1,I64.Parse(parts[parts.Len()-1]) ?? -1)
+    } else {
+        if s != w.query { w.hits = 0; w.query = s }
+        for i in 0..d.cities.Len() {
+            let j = (i+w.hits)%d.cities.Len()
+            let c = d.cities[j]
+            if c.name.Contains(s) || c.id.ToString() == s {
+                p = c.at
+                w.hits = j+1
+                hint = c.name+"   #"+c.id.ToString()+"    "
+                break
+            }
+        }
+    }
+    if p < 0 { Status(w,"未找到目标。请输入 x,y 或城名、ID"); return }
+    Center(w,p)
+    Status(w,hint+"坐标  "+(p%d.width).ToString()+", "+(p/d.width).ToString())
+}
+fun Startup(w: ^Workspace) {
+    let editor = godot.Singleton("EditorInterface")
+    _ = editor.Call("set_main_screen_editor",godot.Str("地图"))
+    _ = editor.Call("set_distraction_free_mode",godot.Flag(true))
+    let test = os.Env("MAP_TEST")
+    let client = os.Env("MAP_CLIENT").Replace("\\","/")
+    if test != "" {
+        w.home = test+"/ui_"+time.NowNanos().ToString()
+        _ = fs.EnsureDir(w.home)
+        if client == "" { ShowDoc(w,w.home,Fixture(w.home)) } else { Project(w,client,"") }
+        return
+    }
+    w.home = os.Env("LOCALAPPDATA").Replace("\\","/")+"/GodotLin/MapEdit"
+    _ = fs.EnsureDir(w.home)
+    let last = ReadText(w.home+"/recent.txt").Split("\n")
+    if last.Len() >= 2 && (client == "" || last[0] == client+"/Assets/WorldMapEditor") && fs.IsDir(last[0]) {
+        Project(w,last[0],last[1])
+    } else if client != "" { Project(w,client,"") } else { _ = Node(w,"Choose").Call("popup_centered_ratio",godot.Real(0.75)) }
+}
+fun Dispatch(w: ^Workspace, cmd: I64, v: godot.V) {
+    if cmd == 27 {
+        if w.frame >= 5 { return }
+        w.frame += 1
+        if w.frame == 2 { Startup(w) }
+        if w.frame == 5 && os.Env("MAP_TEST") != "" && RunChecks() && CheckUI(w) { Println("MAP_TEST_OK") }
+        return
+    }
+    let d = w.doc
+    if cmd <= 21 { EndDrag(w,false) }
+    if cmd == 1 { _ = Node(w,"Choose").Call("popup_centered_ratio",godot.Real(0.75)) }
+    if cmd == 2 {
+        let picker = Node(w,"OpenFile")
+        _ = picker.Set("current_dir",godot.Str(WorkDir(w)))
+        _ = picker.Call("popup_centered_ratio",godot.Real(0.75))
+    }
+    if cmd == 3 || cmd == 4 { SaveDialog(w,cmd == 4) }
+    if cmd == 5 || cmd == 6 {
+        if cmd == 5 { Undo(d) } else { Redo(d) }
+        BuildOverview(w)
+        Refresh(w)
+        Status(w,if cmd == 5 { "已撤销上一次绘制" } else { "已重做上一次绘制" })
+        Redraw(w)
+    }
+    if cmd >= 7 && cmd <= 9 { Tool(w,cmd-7) }
+    if cmd == 10 || cmd == 12 { Zoom(w,if cmd == 10 { 0.6 } else { 1.7 },0.0,0.0) }
+    if cmd == 11 { Fit(w); Redraw(w) }
+    if cmd == 13 {
+        let index = v.Integer()
+        if index < 0 || index >= w.maps.Len() { return }
+        var current: I64 = -1
+        for i in 0..w.maps.Len() { if w.dir+"/ConfigData/Data/"+w.maps[i] == d.source { current = i } }
+        _ = Node(w,"Maps").Call("select",godot.Int(current))
+        SwitchTo(w,w.dir,w.dir+"/ConfigData/Data/"+w.maps[index])
+    }
+    if cmd == 14 { SelectBrush(w,v.Integer()); Tool(w,if w.mode == 2 { 2 } else { 1 }) }
+    if cmd == 15 { w.radius = v.Integer(); Redraw(w) }
+    if cmd == 16 { w.level = Node(w,"Level").Call("get_selected_id").Integer() }
+    if cmd == 17 { Search(w,Text(v)) }
+    if cmd == 18 { Project(w,Text(v),"") }
+    if cmd == 19 { SwitchTo(w,w.dir,Text(v)) }
+    if cmd == 20 { Save(w,Text(v)) }
+    if cmd == 21 { ShowDoc(w,w.pendingDir,w.pending) }
+    if cmd == 22 || cmd == 24 { Draw(w,cmd == 24) }
+    if cmd == 23 || cmd == 25 { Input(w,v,cmd == 25) }
+    if cmd == 26 { w.hover = -1; Redraw(w) }
+    if cmd == 28 && d.width > 0 {
+        if w.fit { Fit(w) }
+        Redraw(w)
+    }
+    if cmd == 29 {
+        EndDrag(w,false)
+        Tool(w,0)
+        GroundLayer(w,v.Integer() == 1)
+    }
+    if cmd == 30 {
+        let folder = WorkDir(w)
+        if fs.IsDir(folder) { _ = godot.Singleton("OS").Call("shell_open",godot.Str(folder)) }
+    }
+}

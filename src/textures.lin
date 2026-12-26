@@ -1,0 +1,178 @@
+//! Only resolve referenced Unity tiles and image metadata. No Unity imports
+//! or asset writes. In overview mode a pixel stands for one or more cells.
+@file:Unsafe
+import std.strings
+import godot
+
+fun Tint(id: I64) -> I64 {
+    match id {
+        1 => 0xd0ac71
+        2 => 0x97bc77
+        3 => 0xc4dce5
+        4 => 0x669e74
+        11 => 0x91a9cc
+        12 => 0x26715a
+        13 => 0xe6be65
+        14 => 0xa497a6
+        15 => 0xf5a54c
+        62 => 0x374557
+        63 => 0x536474
+        72 => 0x379cc5
+        80 => 0xd78452
+        0 => 0x819a80
+        _ => 0xb6799d
+    }
+}
+fun Texture(w: ^Workspace, id: I64) -> godot.V {
+    if let .Some(t) = w.textures.Get(id) { return t.Read() }
+    if let .Some(t) = w.textures.Get(0) { return t.Read() }
+    godot.Nil()
+}
+fun Unload(w: ^Workspace) {
+    for _, t in w.textures { _ = t.Release() }
+    w.textures = Map.New()
+    _ = w.overview.Release()
+    w.overview = godot.Retained{}
+    w.pixels = []
+    w.missing = 0
+}
+fun ImageData(width: I64, height: I64, bytes: List[U8]) -> godot.V {
+    let data = fixed (bytes) { godot.Bytes(bytes.AsPtr(),bytes.Len()) }
+    godot.Static("Image","create_from_data",godot.Int(width),godot.Int(height),godot.Flag(false),godot.Int(5),data)
+}
+fun MakeTexture(image: godot.V) -> godot.Retained {
+    godot.Static("ImageTexture","create_from_image",image).Keep()
+}
+fun SpritePaths(dir: String) -> Map[String,String] {
+    let result: Map[String,String] = Map.New()
+    for folder in [dir+"/ArtImages/",dir+"/Images/"] {
+        for file in Entries(folder) {
+            if !file.ToAsciiLower().EndsWith(".png.meta") { continue }
+            for line in ReadText(folder+file).Split("\n") {
+                if line.StartsWith("guid: ") {
+                    result.Set(line.Slice(6,line.Len()).Trim(),folder+file.Slice(0,file.Len()-5))
+                    break
+                }
+            }
+        }
+    }
+    result
+}
+fun Sprite(dir: String, tile: String, paths: Map[String,String]) -> String {
+    if !SimpleName(tile) { return "" }
+    for line in ReadText(dir+"/Tiles/"+tile+".asset").Split("\n") {
+        if !line.Contains("m_Sprite:") || !line.Contains("fileID: 21300000,") { continue }
+        let chunks = line.Split("guid: ")
+        if chunks.Len() == 2 { return paths.Get(chunks[1].Split(",")[0]) ?? "" }
+    }
+    ""
+}
+fun Buffer(n: I64) -> List[U8] {
+    let bytes: List[U8] = []
+    bytes.Reserve(n)
+    // Every byte is initialized by the caller before being passed to Godot.
+    bytes.SetLen(n)
+    bytes
+}
+fun Pixel(pixels: List[U8], p: I64, rgb: I64, alpha: U8) {
+    pixels[p] = ((rgb >> 16) & 255) as U8
+    pixels[p+1] = ((rgb >> 8) & 255) as U8
+    pixels[p+2] = (rgb & 255) as U8
+    pixels[p+3] = alpha
+}
+fun TileTexture(w: ^Workspace, id: I64, path: String) {
+    let mark = godot.Mark()
+    defer { godot.ReleaseTo(mark) }
+    let bytes = Buffer(64*74*4)
+    var ready = false
+    if path != "" {
+        let image = godot.Static("Image","load_from_file",godot.Str(path))
+        if image.Valid() && !image.Call("is_empty").Boolean() {
+            _ = image.Call("convert",godot.Int(5))
+            _ = image.Call("resize",godot.Int(64),godot.Int(74),godot.Int(1))
+            let raw = image.Call("get_data")
+            fixed (bytes) { ready = raw.Copy(bytes.AsPtr(),bytes.Len()) == bytes.Len() }
+        }
+    }
+    if !ready && id != 0 && id != -1 { w.missing += 1 }
+    for y in 0..74 {
+        for x in 0..64 {
+            let p = (y*64+x)*4
+            let edge = (if x < 32 { 31-x } else { x-32 })*37
+            let height = (if y < 37 { y } else { 73-y })*64
+            if !ready || bytes[p+3] < 32 { Pixel(bytes,p,Tint(id),255) }
+            if edge > height { bytes[p+3] = 0 } else if x < 2 || x > 61 || height-edge < 102 {
+                Pixel(bytes,p,0x445958,200)
+            }
+            if id == -1 && edge <= height {
+                let outline = x < 3 || x > 60 || height-edge < 180
+                Pixel(bytes,p,0xffe49b,if outline { 255 } else { 62 })
+            }
+        }
+    }
+    w.textures.Set(id,MakeTexture(ImageData(64,74,bytes)))
+}
+fun LoadTextures(w: ^Workspace) {
+    let paths = SpritePaths(w.dir)
+    TileTexture(w,0,"")
+    TileTexture(w,-1,"")
+    for id,t in w.doc.tiles { TileTexture(w,id,Sprite(w.dir,t.icon,paths)) }
+}
+fun Step(d: ^Doc) -> I64 {
+    var step: I64 = 1
+    for (d.width/step+1)*(d.height/step+1) > 4194304 { step += 1 }
+    step
+}
+fun VisibleLayer(w: ^Workspace, p: I64) -> I64 {
+    if w.ground { w.doc.data[p] as I64 } else { Layer(w.doc.data,p) }
+}
+// Reduce resource-field noise at world scale while keeping rivers, roads,
+// terrain and cities easy to distinguish.
+fun OverviewColor(w: ^Workspace, p: I64) -> I64 {
+    let id = VisibleLayer(w,p)
+    if !w.ground && w.doc.data[p+3] > 0 {
+        let base = Tint(w.doc.data[p] as I64)
+        return ((base & 0xfcfcfc) >> 2)*3 + ((Tint(id) & 0xfcfcfc) >> 2)
+    }
+    Tint(id)
+}
+fun BuildOverview(w: ^Workspace) {
+    let d = w.doc
+    if d.width == 0 { return }
+    let step = Step(d)
+    let width = (d.width+step-1)/step
+    let height = (d.height+step-1)/step
+    let pixels = Buffer(width*height*4)
+    for y in 0..height {
+        for x in 0..width {
+            let p = Offset(y*step*d.width+x*step)
+            let rgb = OverviewColor(w,p)
+            Pixel(pixels,((height-1-y)*width+x)*4,rgb,255)
+        }
+    }
+    w.pixels = pixels
+    for c in d.cities {
+        let x = (c.at%d.width)/step
+        let y = (c.at/d.width)/step
+        for j in (y-2)..(y+3) {
+            for i in (x-2)..(x+3) {
+                if i >= 0 && i < width && j >= 0 && j < height {
+                    Pixel(pixels,((height-1-j)*width+i)*4,0xffe4aa,255)
+                }
+            }
+        }
+    }
+    let image = ImageData(width,height,pixels)
+    if w.overview.ticket > 0 { _ = w.overview.Read().Call("update",image) } else { w.overview = MakeTexture(image) }
+}
+fun UpdateOverview(w: ^Workspace) {
+    let d = w.doc
+    let step = Step(d)
+    let width = (d.width+step-1)/step
+    let height = (d.height+step-1)/step
+    for c in d.current {
+        let p = ((height-1-(c.at/d.width)/step)*width+(c.at%d.width)/step)*4
+        Pixel(w.pixels,p,OverviewColor(w,Offset(c.at)),255)
+    }
+    _ = w.overview.Read().Call("update",ImageData(width,height,w.pixels))
+}

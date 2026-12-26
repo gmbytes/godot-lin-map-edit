@@ -1,0 +1,249 @@
+//! HYGD designer files. Keep the original buffer as the document, including
+//! object order and floating-point bits. A brush only replaces bytes 0..5.
+import std.fs
+import std.strings
+import std.json
+import std.time
+import std.hash
+
+const CELL = 47
+const LIMIT = 16777216
+struct City { id: I64; at: I64; name: String }
+struct Terrain {
+    id: I64
+    kind: I64
+    title: String
+    icon: String
+    obstacle: I64
+    levels: List[I64]
+}
+struct Delta { at: I64; before: I64; after: I64 }
+struct Doc {
+    data: List[U8] = []
+    width: I64 = 0
+    height: I64 = 0
+    source: String = ""
+    dest: String = ""
+    profile: String = ""
+    error: String = ""
+    tiles: Map[I64,Terrain] = Map.New()
+    brushes: List[I64] = []
+    cities: List[City] = []
+    locked: Map[I64,Bool] = Map.New()
+    edits: List[List[Delta]] = []
+    current: List[Delta] = []
+    cursor: I64 = 0
+    saved: I64 = 0
+    fingerprint: U64 = 0
+}
+
+fun Read32(b: List[U8], i: I64) -> I64 {
+    (b[i] as I64 << 24) | (b[i+1] as I64 << 16) | (b[i+2] as I64 << 8) | b[i+3] as I64
+}
+fun Offset(at: I64) -> I64 { 8 + CELL*at }
+fun ReadText(path: String) -> String {
+    match fs.ReadText(path) { .Ok(s) => s; .Err(_) => "" }
+}
+fun Entries(path: String) -> List[String] {
+    match fs.ListEntries(path) {
+        .Ok(names) => { names.Sort(); names }
+        .Err(_) => []
+    }
+}
+fun FilePart(path: String) -> String {
+    let parts = path.Replace("\\","/").Split("/")
+    parts[parts.Len()-1]
+}
+fun Stem(path: String) -> String {
+    let file = FilePart(path)
+    if file.EndsWith(".bytes") { file.Slice(0,file.Len()-6) } else { file }
+}
+fun SimpleName(s: String) -> Bool {
+    s != "" && s != "." && s != ".." && !s.Contains("/") && !s.Contains("\\") && !s.Contains(":")
+}
+fun Profile(dir: String, path: String) -> String {
+    let meta = path+".editor.json"
+    if fs.Exists(meta) {
+        match json.Parse(ReadText(meta)) {
+            .Ok(v) => {
+                let name = v.GetStr("configFolder") ?? ""
+                if (v.GetInt("version") ?? 0) == 1 && SimpleName(name) { return name }
+            }
+            .Err(_) => {}
+        }
+        return ""
+    }
+    let id = Stem(path)
+    for row in ReadText(dir+"/Config/SeasonScriptConfig.txt").Split("\n") {
+        let f = row.Trim().Split("\t")
+        if f.Len() >= 3 && f[1] == id && SimpleName(f[2]) { return f[2] }
+    }
+    "Common"
+}
+
+fun LoadTerrain(d: ^Doc, dir: String) -> Bool {
+    if !SimpleName(d.profile) { return false }
+    let path = dir+"/Config/"+d.profile+"/TerrainEditConfig.txt"
+    for line in ReadText(path).Split("\n") {
+        let row = line.Trim().Split("\t")
+        if row.Len() < 13 { continue }
+        let id = I64.Parse(row[0]) ?? 0
+        let kind = I64.Parse(row[1]) ?? 0
+        let obstacle = I64.Parse(row[5]) ?? -1
+        if id <= 0 || id > 255 || kind < 1 || kind > 255 || obstacle < 0 || obstacle > 255 { continue }
+        let levels: List[I64] = []
+        for level in row[4].Split(";") {
+            let n = I64.Parse(level) ?? -1
+            if n > 0 && n <= 255 { levels.Push(n) }
+        }
+        d.tiles.Set(id,Terrain{id:id;kind:kind;title:row[3];icon:row[12];obstacle:obstacle;levels:levels})
+        if kind == 1 || kind == 3 || kind == 4 || (kind == 2 && levels.Len() > 0) { d.brushes.Push(id) }
+    }
+    d.brushes.Sort()
+    d.brushes.Len() > 0
+}
+
+// Sections after the fixed-size cells. Check lengths before walking a range.
+// Road offsets and city border lists have their own non-cell keys.
+fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
+    let n = d.width*d.height
+    let b = d.data
+    var p = Offset(n)
+    for section in 0..9 {
+        if p+4 > b.Len() { return false }
+        let count = Read32(b,p)
+        p += 4
+        if count > (b.Len()-p)/8 { return false }
+        for _ in 0..count {
+            if section == 6 || section == 7 {
+                if p+8 > b.Len() { return false }
+                let size = Read32(b,p+4)
+                p += 8 + size*(if section == 6 { 12 } else { 4 })
+                if p > b.Len() { return false }
+                continue
+            }
+            let city = section == 0
+            let group = section == 5
+            let point = section == 3
+            let header = if city { 12 } else if section == 1 || point { 9 } else if section == 2 || section == 8 { 10 } else { 8 }
+            if p+header > b.Len() { return false }
+            let at = Read32(b,p+(if city || group { header-4 } else { header-8 }))
+            if at >= n { return false }
+            if city {
+                let id = Read32(b,p+4)
+                d.cities.Push(City{id:id;at:at;name:names.Get(id) ?? id.ToString()})
+            }
+            d.locked.Set(at,true)
+            p += header
+            if point { continue }
+            if p+4 > b.Len() { return false }
+            let cells = Read32(b,p)
+            p += 4
+            if cells > (b.Len()-p)/4 { return false }
+            for _ in 0..cells {
+                let index = Read32(b,p)
+                if index >= n { return false }
+                d.locked.Set(index,true)
+                p += 4
+            }
+            if section <= 2 || section == 8 { p += 4 }
+        }
+    }
+    p == b.Len()
+}
+
+fun OpenDoc(dir: String, path: String) -> ^Doc {
+    let d = box Doc{source:path;profile:Profile(dir,path)}
+    if path.EndsWith("_Client.bytes") || path.EndsWith("_Server.bytes") || !path.EndsWith(".bytes") {
+        d.error = "请选择策划主图 .bytes"
+        return d
+    }
+    match fs.Stat(path) {
+        .Ok(info) => {
+            if !info.isFile || info.size < 44 || info.size > 1024*1024*1024 { d.error = "主图文件大小异常"; return d }
+        }
+        .Err(_) => { d.error = "找不到文件 " + path; return d }
+    }
+    match fs.ReadBytes(path) {
+        .Ok(data) => { d.data = data }
+        .Err(_) => { d.error = "无法读取 " + path; return d }
+    }
+    if d.data.Len() < 44 { d.error = "文件已截断"; return d }
+    let w = Read32(d.data,0)
+    let h = Read32(d.data,4)
+    if w < 1 || h < 1 || w > 16384 || h > 16384 || w*h > LIMIT || Offset(w*h)+36 > d.data.Len() {
+        d.error = "无效的主图尺寸或地块数据已截断"
+        return d
+    }
+    d.width = w
+    d.height = h
+    let names: Map[I64,String] = Map.New()
+    if LoadTerrain(d,dir) {
+        for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
+            let f = row.Split("\t")
+            if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
+        }
+    }
+    if !Objects(d,names) { d.error = "地图对象表不完整或格式不匹配，已拒绝载入" }
+    d
+}
+
+fun SameBytes(a: List[U8], b: List[U8]) -> Bool {
+    if a.Len() != b.Len() { return false }
+    for i in 0..a.Len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fun RenameFile(a: String, b: String) -> Bool {
+    match fs.Rename(a,b) { .Ok(_) => true; .Err(_) => false }
+}
+
+// The first save must create a new file. A later save can replace only this
+// session's work copy. Install the metadata first and roll back on failure.
+fun SaveDoc(d: ^Doc, path: String) -> String {
+    if d.width == 0 || d.error != "" || d.brushes.Len() == 0 { return "未打开可编辑地图" }
+    let name = FilePart(path).ToAsciiLower()
+    if !name.EndsWith(".bytes") || name.EndsWith("_client.bytes") || name.EndsWith("_server.bytes") || !SimpleName(Stem(path)) { return "请使用新的主图文件名" }
+    let meta = path+".editor.json"
+    let replacing = d.dest == path && path != ""
+    if !replacing && (fs.Exists(path) || fs.Exists(meta)) { return "文件已存在，请另取文件名以保留原图" }
+    if replacing && (!fs.Exists(path) || Profile("",path) != d.profile) { return "副本或配置已变化，请另存" }
+    if replacing {
+        match fs.ReadBytes(path) {
+            .Ok(b) => { if hash.Fnv1a64(b.AsSlice()) != d.fingerprint { return "副本已被外部修改，请另存" } }
+            .Err(_) => return "无法核对已有副本，请另存"
+        }
+    }
+    let suffix = "."+time.NowNanos().ToString()+".tmp"
+    let temp = path+suffix
+    let side = meta+suffix
+    let old = path+suffix+".bak"
+    if fs.Exists(temp) || fs.Exists(side) || fs.Exists(old) { return "临时文件冲突" }
+    defer {
+        if fs.Exists(temp) { _ = fs.Remove(temp) }
+        if fs.Exists(side) { _ = fs.Remove(side) }
+    }
+    if let .Err(_) = fs.WriteBytes(temp,d.data.AsSlice()) { return "无法写入，请检查目录及磁盘空间" }
+    match fs.ReadBytes(temp) {
+        .Ok(b) => { if !SameBytes(d.data,b) { return "回读与原数据不一致" } }
+        .Err(_) => return "无法验证临时文件"
+    }
+    if replacing {
+        if !RenameFile(path,old) { return "无法备份当前副本" }
+    } else {
+        let jsonText = "{\"version\":1,\"configFolder\":"+json.JsonValue.Str(d.profile).Stringify()+",\"linMapCopy\":"+json.JsonValue.Str(FilePart(path)).Stringify()+"}"
+        if let .Err(_) = fs.WriteText(side,jsonText) { return "无法写入地图配置" }
+        if !RenameFile(side,meta) { return "无法保存地图配置" }
+    }
+    if !RenameFile(temp,path) {
+        if replacing {
+            if !RenameFile(old,path) { return "请从备份恢复 "+old }
+        } else { _ = fs.Remove(meta) }
+        return "无法保存地图，请检查目标文件"
+    }
+    if replacing { _ = fs.Remove(old) }
+    d.dest = path
+    d.fingerprint = hash.Fnv1a64(d.data.AsSlice())
+    d.saved = d.cursor
+    ""
+}

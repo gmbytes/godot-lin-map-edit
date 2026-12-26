@@ -1,0 +1,167 @@
+//! Every callback borrows its own Variant stack frame. Godot owns the scene
+//! tree, and the only long-lived Lin state is held by a managed GC handle.
+@file:Unsafe
+import core.ffi
+import std.ffi as sffi
+import godot
+
+unsafe var handle: U64 = 0
+
+struct Workspace {
+    root: I64
+    nodes: Map[String,I64] = Map.New()
+    dir: String = ""
+    home: String = ""
+    maps: List[String] = []
+    pending: String = ""
+    pendingDir: String = ""
+    doc: ^Doc
+    mode: I64 = 0
+    brush: I64 = 0
+    radius: I64 = 0
+    level: I64 = 0
+    scale: F64 = 32.0
+    fit: Bool = true
+    ground: Bool = false
+    drawn: Bool = false
+    cx: F64 = 0.0
+    cy: F64 = 0.0
+    hover: I64 = -1
+    prev: I64 = -1
+    drag: I64 = 0
+    frame: I64 = 0
+    hits: I64 = 0
+    query: String = ""
+    textures: Map[I64,godot.Retained] = Map.New()
+    overview: godot.Retained = godot.Retained{}
+    pixels: List[U8] = []
+    missing: I64 = 0
+}
+
+fun Text(v: godot.V) -> String {
+    var buf: Array[U8,8192] = Array.Zero()
+    let n = v.Copy(buf.AsPtr(),buf.Len())
+    if n <= 0 || n > buf.Len() { return "" }
+    sffi.StringFromBytes(buf.AsPtr(),n)
+}
+fun Node(w: ^Workspace, name: String) -> godot.V {
+    if let .Some(id) = w.nodes.Get(name) { return godot.Obj(id) }
+    let n = godot.Obj(w.root).Call("find_child",godot.Str(name),godot.Flag(true),godot.Flag(false))
+    if n.Id() == 0 || !n.Call("is_in_group",godot.Key("@lin")).Boolean() { Println("ERROR: missing control "+name) }
+    w.nodes.Set(name,n.Id())
+    n
+}
+fun Label(w: ^Workspace, name: String, text: String) {
+    let n = Node(w,name)
+    _ = n.Set("text",godot.Str(text))
+    _ = n.Set("tooltip_text",godot.Str(text))
+}
+fun Status(w: ^Workspace, text: String) { Label(w,"Status",text) }
+
+fun Receive(cmd: USize, args: *USize, n: I64, result: USize, err: *godot.CallError) {
+    err.error = 0
+    if handle == 0 { return }
+    if let .Some(w) = sffi.GcHandle.FromRaw(handle).Get[Workspace]() {
+        let mark = godot.Mark()
+        defer { godot.ReleaseTo(mark) }
+        let value = if n > 0 { godot.EditorArg(args[0]) } else { godot.V{} }
+        Dispatch(w,cmd as I64,value)
+    }
+}
+fun Wire(obj: godot.V, event: String, cmd: I64) {
+    if !godot.EditorSignal(obj,event,cmd as USize,ffi.CFunc.Of(Receive).Addr() as USize) {
+        Println("ERROR: cannot connect "+event+" "+cmd.ToString())
+    }
+}
+
+fun Mount() {
+    let parent = godot.Singleton("EditorInterface").Call("get_editor_main_screen")
+    let scene = godot.Load("res://addons/godot_lin_map_edit/ui_workspace.tscn")
+    let panel = scene.Call("instantiate")
+    if !panel.Valid() { Println("ERROR: map workspace not loaded"); return }
+    let w = box Workspace{root:panel.Id();doc:box Doc{}}
+    handle = sffi.GcHandle.New(w).ToRaw()
+    _ = panel.Call("hide")
+    _ = parent.Call("add_child",panel)
+    var cmd: I64 = 1
+    for name in ["Project","Browse","Save","SaveAs","Undo","Redo","View","Paint","Erase","Out","Overview","In"] {
+        Wire(Node(w,name),"pressed",cmd)
+        cmd += 1
+    }
+    for name in ["Maps","Palette","Radius","Level"] {
+        Wire(Node(w,name),"item_selected",cmd)
+        cmd += 1
+    }
+    Wire(Node(w,"Search"),"text_submitted",17)
+    Wire(Node(w,"Choose"),"dir_selected",18)
+    Wire(Node(w,"OpenFile"),"file_selected",19)
+    Wire(Node(w,"Destination"),"file_selected",20)
+    Wire(Node(w,"Discard"),"confirmed",21)
+    Wire(Node(w,"Canvas"),"draw",22)
+    Wire(Node(w,"Canvas"),"gui_input",23)
+    Wire(Node(w,"Mini"),"draw",24)
+    Wire(Node(w,"Mini"),"gui_input",25)
+    Wire(Node(w,"Canvas"),"mouse_exited",26)
+    Wire(panel.Call("get_tree"),"process_frame",27)
+    Wire(Node(w,"Canvas"),"resized",28)
+    Wire(Node(w,"Layer"),"item_selected",29)
+    Wire(Node(w,"Folder"),"pressed",30)
+    for name in ["综合图层","仅看地表"] {
+        _ = Node(w,"Layer").Call("add_item",godot.Str(name))
+    }
+    for n in ["1 格","7 格","19 格","37 格","61 格","91 格"] {
+        _ = Node(w,"Radius").Call("add_item",godot.Str(n))
+    }
+    Refresh(w)
+    Println("MAP_MOUNTED")
+}
+fun Notify(obj: USize, what: I32, reversed: U8) {
+    if what != 10 && what != 11 { return }
+    let mark = godot.Mark()
+    defer { godot.ReleaseTo(mark) }
+    if what == 10 && handle == 0 { Mount() } else if what == 11 && handle != 0 {
+        let owner = sffi.GcHandle.FromRaw(handle)
+        handle = 0
+        if let .Some(w) = owner.Get[Workspace]() {
+            Unload(w)
+            _ = godot.Obj(w.root).Call("queue_free")
+        }
+        _ = owner.Free()
+    }
+}
+fun Show(obj: USize, args: *USize, result: USize) {
+    if handle == 0 { return }
+    if let .Some(w) = sffi.GcHandle.FromRaw(handle).Get[Workspace]() {
+        let mark = godot.Mark()
+        defer { godot.ReleaseTo(mark) }
+        let visible = *(args[0] as *U8) != 0
+        _ = godot.Obj(w.root).Set("visible",godot.Flag(visible))
+        if !visible { EndDrag(w,false) }
+    }
+}
+fun Enter(data: USize, level: I32) {
+    if level == 3 && !godot.EditorStart() { Println("MAP_INIT_FAILED") }
+}
+fun ExternalSave(obj: USize, args: *USize, result: USize) {
+    if handle == 0 { return }
+    if let .Some(w) = sffi.GcHandle.FromRaw(handle).Get[Workspace]() {
+        let mark = godot.Mark()
+        defer { godot.ReleaseTo(mark) }
+        EndDrag(w,false)
+        if w.doc.cursor != w.doc.saved { SaveWorkingCopy(w) }
+    }
+}
+fun Exit(data: USize, level: I32) {
+    if level == 3 {
+        godot.EditorStop()
+        Println("MAP_UNLOADED")
+    }
+}
+@Export("lin_map_editor_init")
+pub fun Init(proc: USize, lib: USize, init: *godot.InitInfo) -> U8 {
+    if !godot.EditorSetup(proc,lib,ffi.CFunc.Of(Notify).Addr() as USize,ffi.CFunc.Of(Show).Addr() as USize,ffi.CFunc.Of(ExternalSave).Addr() as USize) { return 0 }
+    init.minimum_initialization_level = 3
+    init.initialize = ffi.CFunc.Of(Enter).Addr() as USize
+    init.deinitialize = ffi.CFunc.Of(Exit).Addr() as USize
+    1
+}

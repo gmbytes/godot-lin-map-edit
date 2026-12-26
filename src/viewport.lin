@@ -1,0 +1,256 @@
+import godot
+
+fun Bound(x: F64, lo: F64, hi: F64) -> F64 { if x < lo { lo } else if x > hi { hi } else { x } }
+fun FitScale(d: ^Doc, width: F64, height: F64) -> F64 {
+    let sx = width/(d.width as F64+1.0)
+    let sy = height/(d.height as F64*DY+1.0)
+    (if sx < sy { sx } else { sy }) * 0.97
+}
+fun Fit(w: ^Workspace) {
+    if w.doc.width == 0 { return }
+    w.fit = true
+    let size = Node(w,"Canvas").Get("size").Position()
+    w.scale = FitScale(w.doc,size.x as F64,size.y as F64)
+    w.cx = (w.doc.width as F64-0.5)/2.0
+    w.cy = (w.doc.height-1) as F64*DY/2.0
+    w.hover = -1
+}
+fun Center(w: ^Workspace, at: I64) {
+    w.fit = false
+    let y = at/w.doc.width
+    w.cx = WorldX(at%w.doc.width,y)
+    w.cy = y as F64*DY
+    w.scale = 40.0
+    w.hover = at
+    Redraw(w)
+}
+fun ClampCenter(w: ^Workspace) {
+    w.cx = Bound(w.cx,0.0,w.doc.width as F64-0.5)
+    w.cy = Bound(w.cy,0.0,(w.doc.height-1) as F64*DY)
+}
+fun Zoom(w: ^Workspace, factor: F64, x: F64, y: F64) {
+    if w.doc.width == 0 { return }
+    w.fit = false
+    let size = Node(w,"Canvas").Get("size").Position()
+    let old = w.scale
+    w.scale = Bound(old*factor,FitScale(w.doc,size.x as F64,size.y as F64)*0.75,112.0)
+    w.cx += x*(1.0/old-1.0/w.scale)
+    w.cy -= y*(1.0/old-1.0/w.scale)
+    ClampCenter(w)
+    Redraw(w)
+}
+fun Hex(canvas: godot.V, texture: godot.V, x: F64, y: F64, s: F64) {
+    _ = canvas.Call("draw_texture_rect",texture,godot.Rectangle(x-s*0.5,y-s*0.57735,s,s*1.1547),godot.Flag(false))
+}
+fun Draw(w: ^Workspace, mini: Bool) {
+    let canvas = Node(w,if mini { "Mini" } else { "Canvas" })
+    let size = canvas.Get("size").Position()
+    let width = size.x as F64
+    let height = size.y as F64
+    _ = canvas.Call("draw_rect",godot.Rectangle(0.0,0.0,width,height),godot.RGBA(0.064,0.097,0.13,1.0))
+    let d = w.doc
+    if !mini && w.fit && w.scale <= 0.0 { Fit(w) }
+    if d.width == 0 || width < 1.0 || height < 1.0 || w.scale <= 0.0 { return }
+    if !mini { w.drawn = true }
+    let s = if mini { FitScale(d,width,height) } else { w.scale }
+    let ox = width*0.5-(if mini { (d.width as F64-0.5)*0.5 } else { w.cx })*s
+    let oy = height*0.5+(if mini { (d.height-1) as F64*DY*0.5 } else { w.cy })*s
+    if mini || s < 19.0 {
+        let rect = godot.Rectangle(ox-0.25*s,oy-(d.height as F64-0.5)*s*DY,d.width as F64*s,d.height as F64*DY*s)
+        _ = canvas.Call("draw_texture_rect",w.overview.Read(),rect,godot.Flag(false))
+        if mini {
+            let view = Node(w,"Canvas").Get("size").Position()
+            let dx = view.x as F64*s/w.scale
+            let dy = view.y as F64*s/w.scale
+            _ = canvas.Call("draw_rect",godot.Rectangle(ox+w.cx*s-dx/2.0,oy-w.cy*s-dy/2.0,dx,dy),godot.RGBA(1.0,0.92,0.63,1.0),godot.Flag(false),godot.Real(2.0))
+            return
+        }
+    } else {
+        let top = Bound((oy-height)/(s*DY)-1.0,0.0,d.height as F64) as I64
+        let bottom = Bound(oy/(s*DY)+2.0,0.0,d.height as F64) as I64
+        let left = Bound(-ox/s-2.0,0.0,d.width as F64) as I64
+        let right = Bound((width-ox)/s+2.0,0.0,d.width as F64) as I64
+        for y in top..bottom {
+            let mark = godot.Mark()
+            for x in left..right {
+                let id = VisibleLayer(w,Offset(y*d.width+x))
+                Hex(canvas,Texture(w,id),ox+WorldX(x,y)*s,oy-y as F64*DY*s,s+0.65)
+            }
+            godot.ReleaseTo(mark)
+        }
+    }
+    if s >= 2.0 {
+        let font = canvas.Call("get_theme_default_font")
+        for c in d.cities {
+            let y = c.at/d.width
+            let px = ox+WorldX(c.at%d.width,y)*s
+            let py = oy-y as F64*DY*s
+            if px < -75.0 || py < -20.0 || px > width+75.0 || py > height+20.0 { continue }
+            let mark = godot.Mark()
+            _ = canvas.Call("draw_circle",godot.XY(px,py),godot.Real(4.0),godot.RGBA(1.0,0.84,0.47,1.0))
+            if s >= 6.0 {
+                _ = canvas.Call("draw_rect",godot.Rectangle(px-49.0,py-28.0,98.0,21.0),godot.RGBA(0.08,0.12,0.18,0.9))
+                _ = canvas.Call("draw_string",font,godot.XY(px-47.0,py-12.0),godot.Str(c.name),godot.Int(1),godot.Real(94.0),godot.Int(14))
+            }
+            godot.ReleaseTo(mark)
+        }
+    }
+    if w.hover >= 0 {
+        let row = w.hover/d.width
+        let q = w.hover%d.width-row/2
+        let r = if w.mode == 0 { 0 } else { w.radius }
+        let border = Texture(w,-1)
+        for j in (-r)..(r+1) {
+            for i in (-r)..(r+1) {
+                if i+j < -r || i+j > r { continue }
+                let x = q+i+(row+j)/2
+                if Index(d,x,row+j) >= 0 { Hex(canvas,border,ox+WorldX(x,row+j)*s,oy-(row+j) as F64*DY*s,s) }
+            }
+        }
+    }
+}
+
+fun Inspect(w: ^Workspace, at: I64) {
+    let d = w.doc
+    let p = Offset(at)
+    let id = VisibleLayer(w,p)
+    let title = match d.tiles.Get(id) { .Some(t) => t.title; .None => if id == 0 { "空地" } else { "#"+id.ToString() } }
+    let desc = "X "+(at%d.width).ToString()+"    Y "+(at/d.width).ToString()+"    "+title
+    var change = ""
+    if w.mode != 0 {
+        if let .Some(t) = d.tiles.Get(w.brush) {
+            if t.kind != 1 && Protected(d,at) {
+                change = "   关联对象受保护"
+            } else if t.kind == 2 && d.data[p+1] != 0 {
+                change = "   地形阻挡资源"
+            } else {
+                let n = 1+3*w.radius*(w.radius+1)
+                change = "  →  "+(if w.mode == 2 { "擦除该层" } else { t.title })+"  ·  "+n.ToString()+" 格笔刷"
+            }
+        }
+    }
+    Label(w,"Inspect",desc+change+"    州 "+Read32(d.data,p+7).ToString()+"    郡 "+Read32(d.data,p+15).ToString()+"    区 "+Read32(d.data,p+23).ToString())
+}
+
+fun Stroke(w: ^Workspace, at: I64) {
+    let d = w.doc
+    if at < 0 || at == w.prev { return }
+    if let .Some(t) = d.tiles.Get(w.brush) {
+        if w.prev >= 0 {
+            let a = w.prev/d.width
+            let b = at/d.width
+            let x0 = WorldX(w.prev%d.width,a)
+            let dx = WorldX(at%d.width,b)-x0
+            let dy = (b-a) as F64*DY
+            let count = ((Bound(dx,0.0,16384.0)+Bound(-dx,0.0,16384.0)+Bound(dy,0.0,16384.0)+Bound(-dy,0.0,16384.0))*2.0) as I64
+            for i in 1..count {
+                let ratio = i as F64/count as F64
+                let mid = Nearest(d,x0+ratio*dx,a as F64*DY+ratio*dy)
+                if mid != w.prev && mid != at { Stamp(d,mid,w.radius,t,w.level,w.mode == 2); w.prev = mid }
+            }
+        }
+        Stamp(d,at,w.radius,t,w.level,w.mode == 2)
+        w.prev = at
+    }
+    Redraw(w)
+}
+fun EndDrag(w: ^Workspace, cancel: Bool) {
+    let d = w.doc
+    if w.drag == 1 {
+        let n = d.current.Len()
+        if n > 0 && !cancel { UpdateOverview(w) }
+        Finish(d,cancel)
+        Refresh(w)
+        Redraw(w)
+        if w.hover >= 0 { Inspect(w,w.hover) }
+        Status(w,if cancel { "已取消绘制" } else if n == 0 { "没有变化，请检查所选图层和对象保护" } else { "本笔修改 "+n.ToString()+" 格    Ctrl+Z 撤销    Ctrl+S 保存" })
+    }
+    w.drag = 0
+    w.prev = -1
+}
+fun Sample(w: ^Workspace, at: I64) {
+    let d = w.doc
+    let p = Offset(at)
+    let id = VisibleLayer(w,p)
+    for i in 0..d.brushes.Len() {
+        if d.brushes[i] == id {
+            SelectBrush(w,i)
+            if w.level != 0 {
+                let index = Node(w,"Level").Call("get_item_index",godot.Int(d.data[p+5] as I64)).Integer()
+                if index >= 0 { _ = Node(w,"Level").Call("select",godot.Int(index)); w.level = d.data[p+5] as I64 }
+            }
+            Tool(w,1)
+            return
+        }
+    }
+    Status(w,"该格没有可取样的图层")
+}
+
+fun Input(w: ^Workspace, v: godot.V, mini: Bool) {
+    let d = w.doc
+    if d.width == 0 || !v.Valid() { return }
+    let canvas = Node(w,if mini { "Mini" } else { "Canvas" })
+    if v.Call("is_class",godot.Str("InputEventKey")).Boolean() {
+        if !v.Get("pressed").Boolean() || v.Get("echo").Boolean() { return }
+        let key = v.Get("keycode").Integer()
+        if key == 4194305 { EndDrag(w,true) } else if v.Get("ctrl_pressed").Boolean() {
+            if key == 83 { Dispatch(w,if v.Get("shift_pressed").Boolean() { 4 } else { 3 },godot.V{}) } else if key == 90 {
+                Dispatch(w,if v.Get("shift_pressed").Boolean() { 6 } else { 5 },godot.V{})
+            } else if key == 89 { Dispatch(w,6,godot.V{}) } else { return }
+        } else { return }
+        _ = canvas.Call("accept_event")
+        return
+    }
+    let button = v.Call("is_class",godot.Str("InputEventMouseButton")).Boolean()
+    if !button && !v.Call("is_class",godot.Str("InputEventMouseMotion")).Boolean() { return }
+    let size = canvas.Get("size").Position()
+    let pos = v.Get("position").Position()
+    let dx = pos.x as F64-size.x as F64/2.0
+    let dy = pos.y as F64-size.y as F64/2.0
+    let key = if button { v.Get("button_index").Integer() } else { 0 }
+    let pressed = button && v.Get("pressed").Boolean()
+    if mini {
+        if key == 1 && pressed {
+            let s = FitScale(d,size.x as F64,size.y as F64)
+            let at = Nearest(d,(d.width as F64-0.5)*0.5+dx/s,(d.height-1) as F64*DY*0.5-dy/s)
+            if at >= 0 { Center(w,at) }
+        }
+        return
+    }
+    if !button && w.drag == 2 {
+        w.fit = false
+        let offset = v.Get("relative").Position()
+        w.cx -= offset.x as F64/w.scale
+        w.cy += offset.y as F64/w.scale
+        ClampCenter(w)
+        Redraw(w)
+    }
+    let at = Nearest(d,w.cx+dx/w.scale,w.cy-dy/w.scale)
+    if at != w.hover {
+        w.hover = at
+        if at >= 0 { Inspect(w,at) }
+        _ = canvas.Call("queue_redraw")
+    }
+    if !button {
+        if w.drag == 1 { Stroke(w,at) }
+        return
+    }
+    if !pressed {
+        if key == 1 || key == 2 || key == 3 { EndDrag(w,false) }
+        return
+    }
+    _ = canvas.Call("grab_focus")
+    if key == 4 || key == 5 { Zoom(w,if key == 4 { 1.35 } else { 1.0/1.35 },dx,dy); return }
+    if w.drag != 0 { return }
+    if key == 2 || key == 3 || godot.Singleton("Input").Call("is_key_pressed",godot.Int(32)).Boolean() { w.drag = 2; return }
+    if key != 1 { return }
+    if at >= 0 && v.Get("alt_pressed").Boolean() { Sample(w,at); return }
+    if at >= 0 && (w.scale < 19.0 || w.mode == 0 && v.Get("double_click").Boolean()) {
+        if w.mode != 0 || v.Get("double_click").Boolean() {
+            Center(w,at)
+            Status(w,if w.mode == 0 { "已放大到目标格，选择左侧笔刷开始绘制" } else { "已放大到目标格，左键绘制" })
+            return
+        }
+    }
+    if w.mode == 0 { w.drag = 2 } else if at >= 0 { w.drag = 1; Stroke(w,at) }
+}
