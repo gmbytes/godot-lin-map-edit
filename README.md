@@ -12,7 +12,18 @@ just map-edit E:/hygd/work/client
 
 以后运行 `just map-edit`。也可以用「选择资源」指定 client 根目录或其中的 `Assets/WorldMapEditor`。更换资源前请先保存。启动时会忽略旧版最近打开的地图路径，只记住资源目录。
 
-主仓库的 Just 命令在 `bin/map-edit/host/` 组装 Godot 绑定、编译插件并启动独立编辑器。插件源码位于 `plugins/godot-lin-map-edit`，本地地图与 client 资源均不随仓库分发。
+主仓库的 Just 命令会编译插件并启动独立编辑器。本地地图与 client 资源均不随仓库分发。
+
+## 插件目录
+
+| 源码目录 | 内容 |
+|---|---|
+| [src/](src/) | Lin 编辑器逻辑、地图读写和测试 |
+| [runtime/](runtime/) | [工作区场景](runtime/ui_workspace.tscn)和 [GDExtension 描述文件](runtime/map_edit.gdextension) |
+| [bindings/](bindings/) | Godot 编辑器绑定 |
+| [host/](host/) | 独立宿主的 Godot 工程模板 |
+
+修改界面时编辑 `runtime/ui_workspace.tscn`。构建工具将 `runtime/` 的内容和编译出的 DLL 放入 `bin/map-edit/host/addons/godot_lin_map_edit/`。测试会在临时目录生成独立宿主。
 
 ## 默认主图与副本
 
