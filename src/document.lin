@@ -1,4 +1,4 @@
-//! HYGD designer files. Keep the original buffer as the document, including
+//! The local 120 x 120 map keeps its original byte buffer, including
 //! object order and floating-point bits. A brush only replaces bytes 0..5.
 import std.fs
 import std.strings
@@ -7,7 +7,8 @@ import std.time
 import std.hash
 
 const CELL = 47
-const LIMIT = 16777216
+const MAP_SIDE = 120
+const MAP_FILE = "Map_World_02_120x120.bytes"
 struct City { id: I64; at: I64; name: String }
 struct Terrain {
     id: I64
@@ -22,8 +23,8 @@ struct Doc {
     data: List[U8] = []
     width: I64 = 0
     height: I64 = 0
-    source: String = ""
-    dest: String = ""
+    path: String = ""
+    writable: Bool = false
     profile: String = ""
     error: String = ""
     tiles: Map[I64,Terrain] = Map.New()
@@ -50,35 +51,24 @@ fun Entries(path: String) -> List[String] {
         .Err(_) => []
     }
 }
+fun SimpleName(s: String) -> Bool {
+    s != "" && s != "." && s != ".." && !s.Contains("/") && !s.Contains("\\") && !s.Contains(":")
+}
 fun FilePart(path: String) -> String {
     let parts = path.Replace("\\","/").Split("/")
     parts[parts.Len()-1]
 }
-fun Stem(path: String) -> String {
-    let file = FilePart(path)
-    if file.EndsWith(".bytes") { file.Slice(0,file.Len()-6) } else { file }
+fun ValidName(path: String) -> Bool {
+    let file = FilePart(path).ToAsciiLower()
+    file.EndsWith(".bytes") && !file.EndsWith("_server.bytes") && !file.EndsWith("_client.bytes") && SimpleName(file.Slice(0,file.Len()-6))
 }
-fun SimpleName(s: String) -> Bool {
-    s != "" && s != "." && s != ".." && !s.Contains("/") && !s.Contains("\\") && !s.Contains(":")
-}
-fun Profile(dir: String, path: String) -> String {
-    let meta = path+".editor.json"
-    if fs.Exists(meta) {
-        match json.Parse(ReadText(meta)) {
-            .Ok(v) => {
-                let name = v.GetStr("configFolder") ?? ""
-                if (v.GetInt("version") ?? 0) == 1 && SimpleName(name) { return name }
-            }
-            .Err(_) => {}
-        }
-        return ""
+// A matching sidecar identifies the configuration and an editor-created file.
+fun Profile(path: String) -> String {
+    if let .Ok(v) = json.Parse(ReadText(path+".editor.json")) {
+        let name = v.GetStr("configFolder") ?? ""
+        if (v.GetInt("version") ?? 0) == 1 && (v.GetStr("linMapCopy") ?? "") == FilePart(path) && SimpleName(name) { return name }
     }
-    let id = Stem(path)
-    for row in ReadText(dir+"/Config/SeasonScriptConfig.txt").Split("\n") {
-        let f = row.Trim().Split("\t")
-        if f.Len() >= 3 && f[1] == id && SimpleName(f[2]) { return f[2] }
-    }
-    "Common"
+    ""
 }
 
 fun LoadTerrain(d: ^Doc, dir: String) -> Bool {
@@ -152,39 +142,71 @@ fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
     p == b.Len()
 }
 
-fun OpenDoc(dir: String, path: String) -> ^Doc {
-    let d = box Doc{source:path;profile:Profile(dir,path)}
-    if path.EndsWith("_Client.bytes") || path.EndsWith("_Server.bytes") || !path.EndsWith(".bytes") {
-        d.error = "请选择策划主图 .bytes"
+// A fresh installation gets a plain field, never a crop of a client map.
+// An incomplete pair must be repaired, not replaced by a fresh document.
+fun OpenDoc(dir: String, home: String) -> ^Doc {
+    let path = home+"/"+MAP_FILE
+    let d = box Doc{path:path}
+    if home == "" || !fs.IsDir(home) { d.error = "本地地图目录不可用"; return d }
+    if !fs.Exists(path) && !fs.Exists(path+".editor.json") {
+        d.profile = if fs.Exists(dir+"/Config/Map_World_02/TerrainEditConfig.txt") { "Map_World_02" } else { "Common" }
+        if !LoadTerrain(d,dir) { d.error = "请选择包含地形配置的 client 资源目录"; return d }
+        if (match d.tiles.Get(2) { .Some(t) => t.kind; .None => 0 }) != 1 {
+            d.error = "地形配置缺少平原地表"
+            return d
+        }
+        d.width = MAP_SIDE
+        d.height = MAP_SIDE
+        let n = MAP_SIDE*MAP_SIDE
+        let length = Offset(n)+36
+        d.data.Reserve(length)
+        for _ in 0..length { d.data.Push(0) }
+        d.data[3] = MAP_SIDE as U8
+        d.data[7] = MAP_SIDE as U8
+        for i in 0..n { d.data[Offset(i)] = 2 }
+        d.error = SaveDoc(d)
         return d
     }
+    ReadMap(dir,path,true,"")
+}
+
+// The primary must have its own metadata. A manually chosen standalone
+// copy without a sidecar may use the current palette but cannot overwrite
+// its source. No map is ever discovered by scanning the client directory.
+fun ReadMap(dir: String, path: String, local: Bool, fallback: String) -> ^Doc {
+    let d = box Doc{path:path}
+    if !ValidName(path) { d.error = "请选择 120 × 120 的地图副本 .bytes"; return d }
+    let marked = fs.Exists(path+".editor.json")
+    d.profile = if marked { Profile(path) } else { fallback }
+    if d.profile == "" { d.error = "地图配置缺失或不匹配，请检查同名 .editor.json"; return d }
+    if !LoadTerrain(d,dir) { d.error = "缺少地形配置，请检查资源目录中的 Config/"+d.profile; return d }
     match fs.Stat(path) {
         .Ok(info) => {
-            if !info.isFile || info.size < 44 || info.size > 1024*1024*1024 { d.error = "主图文件大小异常"; return d }
+            if !info.isFile || info.size < Offset(MAP_SIDE*MAP_SIDE)+36 || info.size > 32*1024*1024 {
+                d.error = "仅支持 120 × 120 地图，文件大小异常"
+                return d
+            }
         }
-        .Err(_) => { d.error = "找不到文件 " + path; return d }
+        .Err(_) => { d.error = "找不到本地地图 "+path; return d }
     }
     match fs.ReadBytes(path) {
         .Ok(data) => { d.data = data }
-        .Err(_) => { d.error = "无法读取 " + path; return d }
+        .Err(_) => { d.error = "无法读取 "+path; return d }
     }
-    if d.data.Len() < 44 { d.error = "文件已截断"; return d }
-    let w = Read32(d.data,0)
-    let h = Read32(d.data,4)
-    if w < 1 || h < 1 || w > 16384 || h > 16384 || w*h > LIMIT || Offset(w*h)+36 > d.data.Len() {
-        d.error = "无效的主图尺寸或地块数据已截断"
+    if d.data.Len() < Offset(MAP_SIDE*MAP_SIDE)+36 || Read32(d.data,0) != MAP_SIDE || Read32(d.data,4) != MAP_SIDE {
+        d.error = "只支持 120 × 120 的本地地图"
         return d
     }
-    d.width = w
-    d.height = h
+    d.width = MAP_SIDE
+    d.height = MAP_SIDE
     let names: Map[I64,String] = Map.New()
-    if LoadTerrain(d,dir) {
-        for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
-            let f = row.Split("\t")
-            if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
-        }
+    for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
+        let f = row.Split("\t")
+        if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
     }
-    if !Objects(d,names) { d.error = "地图对象表不完整或格式不匹配，已拒绝载入" }
+    if !Objects(d,names) { d.error = "地图对象表不完整或格式不匹配，已拒绝载入"; return d }
+    d.writable = local && marked
+    d.fingerprint = hash.Fnv1a64(d.data.AsSlice())
     d
 }
 
@@ -198,20 +220,25 @@ fun RenameFile(a: String, b: String) -> Bool {
     match fs.Rename(a,b) { .Ok(_) => true; .Err(_) => false }
 }
 
-// The first save must create a new file. A later save can replace only this
-// session's work copy. Install the metadata first and roll back on failure.
-fun SaveDoc(d: ^Doc, path: String) -> String {
-    if d.width == 0 || d.error != "" || d.brushes.Len() == 0 { return "未打开可编辑地图" }
-    let name = FilePart(path).ToAsciiLower()
-    if !name.EndsWith(".bytes") || name.EndsWith("_client.bytes") || name.EndsWith("_server.bytes") || !SimpleName(Stem(path)) { return "请使用新的主图文件名" }
+fun SaveDoc(d: ^Doc) -> String {
+    WriteDoc(d,d.path,d.writable)
+}
+
+// Save As always creates a new pair. Only a trusted current document may
+// be updated, and its bytes are checked before replacing the old file.
+fun WriteDoc(d: ^Doc, path: String, replacing: Bool) -> String {
+    if d.width != MAP_SIDE || d.height != MAP_SIDE || d.path == "" || d.error != "" || d.brushes.Len() == 0 {
+        return "未打开可编辑的 120 × 120 地图"
+    }
+    if !ValidName(path) { return "请使用新的 .bytes 文件名" }
     let meta = path+".editor.json"
-    let replacing = d.dest == path && path != ""
-    if !replacing && (fs.Exists(path) || fs.Exists(meta)) { return "文件已存在，请另取文件名以保留原图" }
-    if replacing && (!fs.Exists(path) || Profile("",path) != d.profile) { return "副本或配置已变化，请另存" }
+    if !replacing && (fs.Exists(path) || fs.Exists(meta)) { return "文件已存在，请为副本选择新文件名" }
     if replacing {
+        if !d.writable || path != d.path { return "当前文件受保护，请另存为新副本" }
+        if Profile(path) != d.profile { return "地图配置已变化，请另存为新副本" }
         match fs.ReadBytes(path) {
-            .Ok(b) => { if hash.Fnv1a64(b.AsSlice()) != d.fingerprint { return "副本已被外部修改，请另存" } }
-            .Err(_) => return "无法核对已有副本，请另存"
+            .Ok(b) => { if hash.Fnv1a64(b.AsSlice()) != d.fingerprint { return "地图已在外部修改，请另存为新副本" } }
+            .Err(_) => return "无法核对本地地图，已停止保存"
         }
     }
     let suffix = "."+time.NowNanos().ToString()+".tmp"
@@ -229,7 +256,7 @@ fun SaveDoc(d: ^Doc, path: String) -> String {
         .Err(_) => return "无法验证临时文件"
     }
     if replacing {
-        if !RenameFile(path,old) { return "无法备份当前副本" }
+        if !RenameFile(path,old) { return "无法备份当前地图" }
     } else {
         let jsonText = "{\"version\":1,\"configFolder\":"+json.JsonValue.Str(d.profile).Stringify()+",\"linMapCopy\":"+json.JsonValue.Str(FilePart(path)).Stringify()+"}"
         if let .Err(_) = fs.WriteText(side,jsonText) { return "无法写入地图配置" }
@@ -242,7 +269,8 @@ fun SaveDoc(d: ^Doc, path: String) -> String {
         return "无法保存地图，请检查目标文件"
     }
     if replacing { _ = fs.Remove(old) }
-    d.dest = path
+    d.path = path
+    d.writable = true
     d.fingerprint = hash.Fnv1a64(d.data.AsSlice())
     d.saved = d.cursor
     ""

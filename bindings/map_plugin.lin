@@ -57,7 +57,7 @@ fun UnsavedStatus(obj: USize, args: *USize, result: USize) {
     if unsaved {
         let length = F_string_to_utf8_chars()
         if length(args[0],0 as *U8,0) == 0 {
-            ReturnText(result,"地图有未保存的修改。保存将写入工作副本，原图保持不变。")
+            ReturnText(result,"当前 120 × 120 地图有未保存的修改，是否保存？")
         }
     }
 }

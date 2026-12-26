@@ -12,9 +12,7 @@ struct Workspace {
     nodes: Map[String,I64] = Map.New()
     dir: String = ""
     home: String = ""
-    maps: List[String] = []
     pending: String = ""
-    pendingDir: String = ""
     doc: ^Doc
     mode: I64 = 0
     brush: I64 = 0
@@ -84,11 +82,11 @@ fun Mount() {
     _ = panel.Call("hide")
     _ = parent.Call("add_child",panel)
     var cmd: I64 = 1
-    for name in ["Project","Browse","Save","SaveAs","Undo","Redo","View","Paint","Erase","Out","Overview","In"] {
+    for name in ["Project","Browse","Save","SaveAs","Undo","Redo","View","Paint","Erase","Out","Overview","In","Primary"] {
         Wire(Node(w,name),"pressed",cmd)
         cmd += 1
     }
-    for name in ["Maps","Palette","Radius","Level"] {
+    for name in ["Palette","Radius","Level"] {
         Wire(Node(w,name),"item_selected",cmd)
         cmd += 1
     }
@@ -148,7 +146,7 @@ fun ExternalSave(obj: USize, args: *USize, result: USize) {
         let mark = godot.Mark()
         defer { godot.ReleaseTo(mark) }
         EndDrag(w,false)
-        if w.doc.cursor != w.doc.saved { SaveWorkingCopy(w) }
+        if w.doc.cursor != w.doc.saved { SaveMap(w) }
     }
 }
 fun Exit(data: USize, level: I32) {

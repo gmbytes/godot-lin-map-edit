@@ -8,25 +8,26 @@ theme_override_constants/separation = 7
 [node name="Files" type="HFlowContainer" parent="."]
 
 [node name="Project" type="Button" parent="Files" groups=["@lin"]]
-text = "项目"
-tooltip_text = "选择 Unity client 根目录"
-
-[node name="Maps" type="OptionButton" parent="Files" groups=["@lin"]]
-custom_minimum_size = Vector2(166, 0)
-fit_to_longest_item = false
-tooltip_text = "选择主图，切换前检查未保存的修改"
+text = "选择资源"
+tooltip_text = "选择 client 根目录，读取地形配置和贴图"
 
 [node name="Browse" type="Button" parent="Files" groups=["@lin"]]
 text = "打开副本"
-tooltip_text = "选择当前项目的 .bytes 工作副本"
+tooltip_text = "打开 120 × 120 的地图副本"
+
+[node name="Primary" type="Button" parent="Files" groups=["@lin"]]
+visible = false
+text = "返回主图"
+tooltip_text = "回到默认的 120 × 120 本地地图"
 
 [node name="Save" type="Button" parent="Files" groups=["@lin"]]
 text = "保存"
-tooltip_text = "Ctrl+S   首次保存自动创建工作副本"
+tooltip_text = "Ctrl+S   保存当前 120 × 120 地图"
 theme_override_colors/font_color = Color(0.4, 0.91, 0.8, 1)
 
 [node name="SaveAs" type="Button" parent="Files" groups=["@lin"]]
 text = "另存为"
+tooltip_text = "Ctrl+Shift+S   保存为新副本并继续编辑副本"
 
 [node name="Undo" type="Button" parent="Files" groups=["@lin"]]
 text = "撤销"
@@ -40,8 +41,8 @@ tooltip_text = "Ctrl+Y"
 tooltip_text = "切换显示图层。地表位于资源与山河下方"
 
 [node name="Folder" type="Button" parent="Files" groups=["@lin"]]
-text = "副本目录"
-tooltip_text = "打开当前工作副本所在的文件夹"
+text = "地图目录"
+tooltip_text = "打开本地地图所在的文件夹"
 
 [node name="Center" type="HBoxContainer" parent="."]
 size_flags_vertical = 3
@@ -115,7 +116,7 @@ theme_override_constants/v_separation = 4
 size_flags_horizontal = 3
 
 [node name="Document" type="Label" parent="Center/Stage" groups=["@lin"]]
-text = "选择项目，打开策划主图"
+text = "120 × 120    请选择地形资源"
 theme_override_colors/font_color = Color(0.51, 0.86, 0.82, 1)
 clip_text = true
 text_overrun_behavior = 3
@@ -136,27 +137,30 @@ text = "滚轮缩放   右键平移   Alt 取样   Esc 取消"
 theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
 clip_text = true
 text_overrun_behavior = 3
-text = "选择 client，直接读取原项目的地图和配置"
+text = "选择 client 根目录，加载笔刷和贴图"
 
 [node name="Choose" type="FileDialog" parent="." groups=["@lin"]]
+title = "选择 client 或 WorldMapEditor 资源目录"
 access = 2
 file_mode = 2
 use_native_dialog = true
 
 [node name="OpenFile" type="FileDialog" parent="." groups=["@lin"]]
+title = "打开 120 × 120 地图副本"
 access = 2
 file_mode = 0
 use_native_dialog = true
-filters = PackedStringArray("*.bytes ; 策划主图")
+filters = PackedStringArray("*.bytes ; 地图副本")
 
 [node name="Destination" type="FileDialog" parent="." groups=["@lin"]]
+title = "另存为新的地图副本"
 access = 2
 file_mode = 4
 use_native_dialog = true
-filters = PackedStringArray("*.bytes ; 工作副本")
+filters = PackedStringArray("*.bytes ; 地图副本")
 
 [node name="Discard" type="ConfirmationDialog" parent="." groups=["@lin"]]
 title = "有未保存的修改"
-dialog_text = "放弃当前修改并切换地图？"
+dialog_text = "放弃当前修改并打开选中的地图？"
 ok_button_text = "放弃修改"
 cancel_button_text = "返回编辑"
