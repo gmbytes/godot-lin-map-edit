@@ -12,7 +12,9 @@ struct Workspace {
     nodes: Map[String,I64] = Map.New()
     dir: String = ""
     home: String = ""
+    primary: String = ""
     pending: String = ""
+    expanding: Bool = false
     doc: ^Doc
     mode: I64 = 0
     brush: I64 = 0
@@ -104,6 +106,16 @@ fun Mount() {
     Wire(Node(w,"Canvas"),"resized",28)
     Wire(Node(w,"Layer"),"item_selected",29)
     Wire(Node(w,"Folder"),"pressed",30)
+    Wire(Node(w,"NewMap"),"pressed",31)
+    Wire(Node(w,"ExpandMap"),"pressed",32)
+    Wire(Node(w,"GridSetup"),"confirmed",33)
+    for name in ["GridColumns","GridRows","GridName"] {
+        Wire(Node(w,name),"text_changed",34)
+    }
+    Wire(Node(w,"DoubleGrid"),"pressed",35)
+    Wire(Node(w,"GridColumns"),"text_submitted",36)
+    for name in ["GridRows","GridName"] { _ = Node(w,"GridSetup").Call("register_text_enter",Node(w,name)) }
+    for n in GridPresets() { Wire(Node(w,"Square"+n.ToString()),"pressed",100+n) }
     for name in ["综合图层","仅看地表"] {
         _ = Node(w,"Layer").Call("add_item",godot.Str(name))
     }

@@ -11,18 +11,26 @@ theme_override_constants/separation = 7
 text = "选择资源"
 tooltip_text = "选择 client 根目录，读取地形配置和贴图"
 
+[node name="NewMap" type="Button" parent="Files" groups=["@lin"]]
+text = "新建地图"
+tooltip_text = "设置列数和行数，创建平原地图"
+
+[node name="ExpandMap" type="Button" parent="Files" groups=["@lin"]]
+text = "扩展地图"
+tooltip_text = "增加列数或行数，保留原坐标和当前修改，生成新文件"
+
 [node name="Browse" type="Button" parent="Files" groups=["@lin"]]
 text = "打开副本"
-tooltip_text = "打开 120 × 120 的地图副本"
+tooltip_text = "打开不同尺寸的 .bytes 地图副本"
 
 [node name="Primary" type="Button" parent="Files" groups=["@lin"]]
 visible = false
 text = "返回主图"
-tooltip_text = "回到默认的 120 × 120 本地地图"
+tooltip_text = "回到本地主图"
 
 [node name="Save" type="Button" parent="Files" groups=["@lin"]]
 text = "保存"
-tooltip_text = "Ctrl+S   保存当前 120 × 120 地图"
+tooltip_text = "Ctrl+S   保存当前地图"
 theme_override_colors/font_color = Color(0.4, 0.91, 0.8, 1)
 
 [node name="SaveAs" type="Button" parent="Files" groups=["@lin"]]
@@ -116,7 +124,7 @@ theme_override_constants/v_separation = 4
 size_flags_horizontal = 3
 
 [node name="Document" type="Label" parent="Center/Stage" groups=["@lin"]]
-text = "120 × 120    请选择地形资源"
+text = "请选择地形资源"
 theme_override_colors/font_color = Color(0.51, 0.86, 0.82, 1)
 clip_text = true
 text_overrun_behavior = 3
@@ -146,7 +154,7 @@ file_mode = 2
 use_native_dialog = true
 
 [node name="OpenFile" type="FileDialog" parent="." groups=["@lin"]]
-title = "打开 120 × 120 地图副本"
+title = "打开地图副本"
 access = 2
 file_mode = 0
 use_native_dialog = true
@@ -164,3 +172,89 @@ title = "有未保存的修改"
 dialog_text = "放弃当前修改并打开选中的地图？"
 ok_button_text = "放弃修改"
 cancel_button_text = "返回编辑"
+
+[node name="GridSetup" type="ConfirmationDialog" parent="." groups=["@lin"]]
+title = "新建地图"
+dialog_hide_on_ok = false
+ok_button_text = "创建地图"
+cancel_button_text = "取消"
+
+[node name="Form" type="VBoxContainer" parent="GridSetup"]
+custom_minimum_size = Vector2(480, 0)
+theme_override_constants/separation = 12
+
+[node name="GridPrompt" type="Label" parent="GridSetup/Form" groups=["@lin"]]
+theme_override_colors/font_color = Color(0.51, 0.86, 0.82, 1)
+text = "设置地图的列数和行数"
+
+[node name="Axes" type="HBoxContainer" parent="GridSetup/Form"]
+theme_override_constants/separation = 10
+
+[node name="ColumnLabel" type="Label" parent="GridSetup/Form/Axes"]
+text = "列数（宽）"
+
+[node name="GridColumns" type="LineEdit" parent="GridSetup/Form/Axes" groups=["@lin"]]
+size_flags_horizontal = 3
+select_all_on_focus = true
+alignment = 1
+
+[node name="By" type="Label" parent="GridSetup/Form/Axes"]
+text = "  ×  "
+
+[node name="RowLabel" type="Label" parent="GridSetup/Form/Axes"]
+text = "行数（高）"
+
+[node name="GridRows" type="LineEdit" parent="GridSetup/Form/Axes" groups=["@lin"]]
+size_flags_horizontal = 3
+select_all_on_focus = true
+alignment = 1
+
+[node name="Presets" type="HBoxContainer" parent="GridSetup/Form"]
+
+[node name="Square16" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "16 × 16"
+
+[node name="Square32" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "32 × 32"
+
+[node name="Square64" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "64 × 64"
+
+[node name="Square128" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "128 × 128"
+
+[node name="Square256" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "256 × 256"
+
+[node name="DoubleGrid" type="Button" parent="GridSetup/Form/Presets" groups=["@lin"]]
+size_flags_horizontal = 3
+text = "宽高翻倍"
+tooltip_text = "将当前地图的列数和行数都乘以 2"
+
+[node name="NameRow" type="HBoxContainer" parent="GridSetup/Form"]
+theme_override_constants/separation = 10
+
+[node name="NameLabel" type="Label" parent="GridSetup/Form/NameRow"]
+text = "文件名"
+
+[node name="GridName" type="LineEdit" parent="GridSetup/Form/NameRow" groups=["@lin"]]
+size_flags_horizontal = 3
+clear_button_enabled = true
+max_length = 80
+
+[node name="Suffix" type="Label" parent="GridSetup/Form/NameRow"]
+text = ".bytes"
+
+[node name="GridSummary" type="Label" parent="GridSetup/Form" groups=["@lin"]]
+clip_text = true
+text_overrun_behavior = 3
+text = " "
+
+[node name="GridNote" type="Label" parent="GridSetup/Form" groups=["@lin"]]
+theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
+text = "新图将保存在本地地图目录。"

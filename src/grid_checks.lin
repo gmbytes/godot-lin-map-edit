@@ -1,0 +1,203 @@
+//! These checks run inside the isolated test host with both fixture tiles
+//! and a temporary copy of the existing local map.
+import godot
+import std.fs
+import std.ffi as sffi
+import std.strings
+import std.hash
+
+fun SavedGrid(dir: String, d: ^Doc) -> Bool {
+    let disk = ReadMap(dir,d.path,true,"")
+    disk.error == "" && disk.writable && disk.width == d.width && disk.height == d.height &&
+        disk.profile == d.profile && SameBytes(disk.data,d.data)
+}
+fun CheckExpansion(old: ^Doc, next: ^Doc) -> Bool {
+    if old.path == next.path || old.profile != next.profile || old.cities.Len() != next.cities.Len() { return false }
+    for i in 0..old.cities.Len() {
+        let a = old.cities[i]
+        let b = next.cities[i]
+        if a.name != b.name || a.id != b.id || b.at != Index(next,a.at%old.width,a.at/old.width) { return false }
+    }
+    for y in 0..next.height {
+        for x in 0..next.width {
+            let a = Index(old,x,y)
+            let b = Index(next,x,y)
+            let p = Offset(b)
+            if a < 0 {
+                if next.data[p] != 2 || (next.locked.Get(b) ?? false) { return false }
+                for k in 1..CELL { if next.data[p+k] != 0 { return false } }
+                continue
+            }
+            if (old.locked.Get(a) ?? false) != (next.locked.Get(b) ?? false) { return false }
+            for k in 0..35 { if next.data[p+k] != old.data[Offset(a)+k] { return false } }
+            for k in 0..3 {
+                let ref = Read32(old.data,Offset(a)+35+4*k)
+                if Read32(next.data,p+35+4*k) != Index(next,ref%old.width,ref/old.width) { return false }
+            }
+        }
+    }
+    true
+}
+
+// Keep the source rooted when the confirmed signal replaces w.doc.
+fun ConfirmExpansion(w: ^Workspace, width: I64, height: I64) -> Bool {
+    let prev = sffi.GcHandle.New(w.doc)
+    defer { _ = prev.Free() }
+    let meta = hash.Fnv1a64(ReadText(w.doc.path+".editor.json").Bytes())
+    let bytes = hash.Fnv1a64(w.doc.data.AsSlice())
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    let old = match prev.Get[Doc]() { .Some(d) => d; .None => return false }
+    if w.doc.width != width || w.doc.height != height || w.doc.cursor != 0 || !w.fit { return false }
+    if hash.Fnv1a64(old.data.AsSlice()) != bytes || hash.Fnv1a64(ReadText(old.path+".editor.json").Bytes()) != meta { return false }
+    let source = match fs.ReadBytes(old.path) { .Ok(data) => data; .Err(_) => return false }
+    if hash.Fnv1a64(source.AsSlice()) != old.fingerprint { return false }
+    CheckExpansion(old,w.doc) && SavedGrid(w.dir,w.doc)
+}
+
+fun InputGrid(w: ^Workspace, columns: String, rows: String) {
+    _ = Node(w,"GridColumns").Set("text",godot.Str(columns))
+    _ = Node(w,"GridRows").Set("text",godot.Str(rows))
+    _ = Node(w,"GridRows").EmitSignal("text_changed",godot.Str(rows))
+}
+fun GridDisabled(w: ^Workspace) -> Bool { Node(w,"GridSetup").Call("get_ok_button").Get("disabled").Boolean() }
+
+fun CheckGridUI(w: ^Workspace) -> Bool {
+    let width = w.doc.width
+    let height = w.doc.height
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    if !Node(w,"GridSetup").Get("visible").Boolean() || !GridDisabled(w) { return false }
+    if GridNumber(w,"GridColumns") != width || GridNumber(w,"GridRows") != height { return false }
+    SetGrid(w,width-1,height+1)
+    if !GridDisabled(w) { return false }
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    if w.doc.path != w.primary || !SingleFile(w.home) { return false }
+    SetGrid(w,width+7,height+13)
+    if !ConfirmExpansion(w,width+7,height+13) { Println("MAP_PRIMARY_EXPANSION_FAILED"); return false }
+    Println("MAP_PRIMARY_EXPANDED "+SizeText(w.doc.width,w.doc.height)+" cities="+w.doc.cities.Len().ToString())
+    _ = Node(w,"NewMap").EmitSignal("pressed")
+    InputGrid(w,"0","11")
+    if !GridDisabled(w) { return false }
+    InputGrid(w,"19","2.5")
+    if !GridDisabled(w) { return false }
+    InputGrid(w,"18446744073709551617","2")
+    if !GridDisabled(w) { return false }
+    InputGrid(w,"4096","4096")
+    if !GridDisabled(w) { return false }
+    _ = Node(w,"Square16").EmitSignal("pressed")
+    _ = Node(w,"GridName").Set("text",godot.Str("CON"))
+    _ = Node(w,"GridName").EmitSignal("text_changed",godot.Str("CON"))
+    if !GridDisabled(w) { return false }
+    _ = Node(w,"GridName").Set("text",godot.Str("../bad"))
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    if !GridDisabled(w) { return false }
+    _ = Node(w,"GridName").Set("text",godot.Str("起点"))
+    _ = Node(w,"GridName").EmitSignal("text_changed",godot.Str("起点"))
+    if GridDisabled(w) { return false }
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    if w.doc.path != w.home+"/起点.bytes" || w.doc.width != 16 || w.doc.height != 16 { return false }
+    let tile = match w.doc.tiles.Get(1) { .Some(t) => t; .None => return false }
+    Stamp(w.doc,255,0,tile,0,false)
+    Finish(w.doc,false)
+    if w.doc.cursor != 1 { return false }
+    _ = Node(w,"NewMap").EmitSignal("pressed")
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    if !Node(w,"Discard").Get("visible").Boolean() || w.doc.cursor != 1 { return false }
+    _ = Node(w,"Discard").Call("hide")
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    SetGrid(w,17,16)
+    _ = Node(w,"GridName").Set("text",godot.Str("起点"))
+    _ = Node(w,"GridSetup").EmitSignal("confirmed")
+    if !GridDisabled(w) || w.doc.cursor != 1 { return false }
+    _ = Node(w,"GridName").Set("text",godot.Str(""))
+    _ = Node(w,"DoubleGrid").EmitSignal("pressed")
+    if !ConfirmExpansion(w,32,32) { return false }
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    _ = Node(w,"Square64").EmitSignal("pressed")
+    if !ConfirmExpansion(w,64,64) { return false }
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    _ = Node(w,"Square128").EmitSignal("pressed")
+    if !ConfirmExpansion(w,128,128) || Fields(w.doc,Index(w.doc,15,15)) != 1 { return false }
+    _ = Node(w,"OpenFile").EmitSignal("file_selected",godot.Str(w.home+"/起点.bytes"))
+    if w.doc.width != 16 || Fields(w.doc,255) != 2 { return false }
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    _ = Node(w,"GridColumns").Set("text",godot.Str("17"))
+    _ = Node(w,"GridColumns").EmitSignal("text_changed",godot.Str("17"))
+    if !ConfirmExpansion(w,17,16) { return false }
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    InputGrid(w,"23","37")
+    if !ConfirmExpansion(w,23,37) { return false }
+    _ = Node(w,"ExpandMap").EmitSignal("pressed")
+    InputGrid(w,"23","41")
+    if !ConfirmExpansion(w,23,41) { return false }
+    _ = Node(w,"Search").EmitSignal("text_submitted",godot.Str("22,40"))
+    if w.hover != 23*41-1 { return false }
+    _ = Node(w,"Palette").EmitSignal("item_selected",godot.Int(0))
+    let size = Node(w,"Canvas").Get("size").Position()
+    Mouse(w,true,size.x as F64*0.5,size.y as F64*0.5)
+    Mouse(w,false,size.x as F64*0.5,size.y as F64*0.5)
+    if w.doc.cursor != 1 || Fields(w.doc,23*41-1) != 1 { return false }
+    _ = Node(w,"Save").EmitSignal("pressed")
+    if !SavedGrid(w.dir,w.doc) { return false }
+    _ = Node(w,"Primary").EmitSignal("pressed")
+    if w.doc.path != w.primary || w.doc.width != width || w.doc.height != height { return false }
+    Println("MAP_GRID_UI_OK 16->32->64->128 16x16->17x16->23x37->23x41")
+    true
+}
+
+// Independent byte fixture. Include all nine tables, non-cell IDs,
+// a repeated border vertex, and raw float bits in a road offset.
+fun Words(out: List[U8], values: List[I64]) {
+    for value in values {
+        for k in 0..4 { out.Push(((value >> (24-8*k)) & 255) as U8) }
+    }
+}
+fun ExampleTables(width: I64) -> List[U8] {
+    let a = 2*width+1
+    let b = 4*width+2
+    let c = 3*width+3
+    let out: List[U8] = []
+    Words(out,[1,0x01020304,70001,a,2,a,b,7])
+    Words(out,[1]); out.Push(5); Words(out,[b,90002,1,c,8])
+    Words(out,[1]); out.Push(6); out.Push(7); Words(out,[c,90003,1,b,9])
+    Words(out,[1]); out.Push(8); Words(out,[a,90004])
+    Words(out,[1,b,90005,2,a,b])
+    Words(out,[1,90006,c,1,b])
+    Words(out,[1,90007,2,a,0x3f800000,0xbf800000,b,0,0x80000000])
+    Words(out,[1,90008,3,a,b,a])
+    Words(out,[1]); out.Push(9); out.Push(10); Words(out,[b,90009,1,a,11])
+    out
+}
+
+fun CheckGridData(dir: String) -> Bool {
+    let file = dir+"/sample.bytes"
+    let original = CreateMap(dir,file,7,5,box Doc{})
+    if original.error != "" { return false }
+    let b = original.data
+    for _ in 0..EMPTY_TABLES { _ = b.Pop() }
+    b.AppendAll(ExampleTables(7))
+    let p = Offset(4*7+6)
+    Write32(b,p+31,70001)
+    Write32(b,p+35,4*7+2)
+    Write32(b,p+39,3*7+3)
+    Write32(b,p+43,2*7+1)
+    if SaveDoc(original) != "" { return false }
+    let old = ReadMap(dir,file,true,"")
+    if old.error != "" || old.cities.Len() != 1 { return false }
+    let wide = CreateMap(dir,dir+"/wide.bytes",301,257,old)
+    if wide.error != "" || !CheckExpansion(old,wide) || !SavedGrid(dir,wide) || !SavedGrid(dir,old) { return false }
+    let table = ExampleTables(301)
+    let start = Offset(301*257)
+    if wide.data.Len() != start+table.Len() { return false }
+    for i in 0..table.Len() { if wide.data[start+i] != table[i] { return false } }
+    let bad = dir+"/bad.bytes"
+    if CreateMap(dir,bad,7,5,old).error == "" || CreateMap(dir,bad,6,7,old).error == "" { return false }
+    if CreateMap(dir,bad,8,4,old).error == "" || CreateMap(dir,file,8,8,old).error == "" { return false }
+    Write32(old.data,p+35,35)
+    if CreateMap(dir,bad,8,8,old).error == "" || InUse(bad) { return false }
+    let tiny = CreateMap(dir,dir+"/tiny.bytes",1,1,box Doc{})
+    if tiny.error != "" || !SavedGrid(dir,tiny) || Index(tiny,0,0) != 0 || Index(tiny,0,1) != -1 { return false }
+    if SizeProblem(0,1) == "" || SizeProblem(-3,4) == "" || SizeProblem(4294967295,4294967295) == "" { return false }
+    if SizeProblem(2048,2048) != "" || SizeProblem(2048,2049) == "" { return false }
+    Println("MAP_GRID_DATA_OK 7x5->301x257 tables=9")
+    true
+}

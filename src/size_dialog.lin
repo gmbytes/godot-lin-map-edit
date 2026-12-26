@@ -1,0 +1,148 @@
+//! New and expanded maps share the same two free-form integer inputs.
+//! The square and double buttons are shortcuts, not size constraints.
+import godot
+import std.strings
+
+fun GridPresets() -> List[I64] { [16,32,64,128,256] }
+
+fun GridNumber(w: ^Workspace, node: String) -> I64 {
+    let text = Text(Node(w,node).Get("text")).Trim()
+    var number: I64 = 0
+    for c in text.Bytes() {
+        if c < 48 || c > 57 { return 0 }
+        number = number*10+c as I64-48
+        if number > MAX_SIDE { return 0 }
+    }
+    number
+}
+
+fun GridSource(w: ^Workspace) -> ^Doc {
+    if w.expanding { w.doc } else { box Doc{profile:w.doc.profile} }
+}
+fun GridPath(w: ^Workspace, file: String) -> String {
+    var name = file
+    if !SimpleName(name) { return "" }
+    for mark in ["<",">","\"","|","?","*"] { if name.Contains(mark) { return "" } }
+    if !name.ToAsciiLower().EndsWith(".bytes") { name += ".bytes" }
+    if !ValidName(name) || name.ToAsciiLower() == LEGACY_MAP.ToAsciiLower() { return "" }
+    let base = name.Split(".")[0].Trim().ToAsciiLower()
+    if base == "nul" || base == "aux" || base == "con" || base == "prn" { return "" }
+    if base.Len() == 4 && (base.StartsWith("com") || base.StartsWith("lpt")) {
+        let digit = base.Bytes()[3]
+        if digit >= 48 && digit <= 57 { return "" }
+    }
+    w.home+"/"+name
+}
+
+fun GridMessage(w: ^Workspace, message: String, valid: Bool, warning: Bool) {
+    _ = Node(w,"GridSetup").Call("get_ok_button").Set("disabled",godot.Flag(!valid))
+    let summary = Node(w,"GridSummary")
+    if warning {
+        _ = summary.Call("add_theme_color_override",godot.Key("font_color"),godot.RGBA(1.0,0.64,0.52,1.0))
+    } else { _ = summary.Call("remove_theme_color_override",godot.Key("font_color")) }
+    Label(w,"GridSummary",message)
+}
+
+// Compute the destination from the inputs on both preview and submit.
+// The localized placeholder is only a hint, never a file path.
+fun GridTarget(w: ^Workspace, width: I64, height: I64) -> String {
+    let field = Node(w,"GridName")
+    let problem = GridProblem(GridSource(w),width,height)
+    if problem != "" {
+        _ = field.Set("placeholder_text",godot.Str("按尺寸自动命名"))
+        let same = w.expanding && width == w.doc.width && height == w.doc.height
+        GridMessage(w,problem,false,!same)
+        return ""
+    }
+    var name = Text(field.Get("text")).Trim()
+    if name == "" {
+        name = FreeName(w.home,"Map_"+width.ToString()+"x"+height.ToString())
+        _ = field.Set("placeholder_text",godot.Str(name.Slice(0,name.Len()-6)))
+    }
+    let path = GridPath(w,name)
+    if path == "" {
+        GridMessage(w,"请使用有效的地图文件名，不能含路径或使用保留名称",false,true)
+        return ""
+    }
+    if InUse(path) {
+        GridMessage(w,"同名地图或配置已存在，请更换文件名",false,true)
+        return ""
+    }
+    let total = width*height
+    let change = if w.expanding { "    新增 "+(total-w.doc.width*w.doc.height).ToString()+" 格" } else { "" }
+    GridMessage(w,"共 "+total.ToString()+" 格"+change+"    "+FilePart(path),true,false)
+    _ = Node(w,"GridSummary").Set("tooltip_text",godot.Str(path))
+    path
+}
+fun PreviewGrid(w: ^Workspace) {
+    _ = GridTarget(w,GridNumber(w,"GridColumns"),GridNumber(w,"GridRows"))
+}
+fun SetGrid(w: ^Workspace, width: I64, height: I64) {
+    _ = Node(w,"GridColumns").Set("text",godot.Str(width.ToString()))
+    _ = Node(w,"GridRows").Set("text",godot.Str(height.ToString()))
+    PreviewGrid(w)
+}
+
+fun OpenGrid(w: ^Workspace, expand: Bool) {
+    if w.dir == "" || w.home == "" || (expand && w.doc.width == 0) { return }
+    w.expanding = expand
+    let d = w.doc
+    let first = !expand && !InUse(w.primary)
+    let dialog = Node(w,"GridSetup")
+    let name = Node(w,"GridName")
+    _ = name.Set("editable",godot.Flag(!first))
+    _ = name.Set("text",godot.Str(if first { PRIMARY_MAP.Slice(0,PRIMARY_MAP.Len()-6) } else { "" }))
+    _ = name.Set("placeholder_text",godot.Str(""))
+    _ = name.Set("tooltip_text",godot.Str("保存目录  "+w.home))
+    _ = dialog.Set("title",godot.Str(if expand { "扩展地图" } else { "新建地图" }))
+    _ = dialog.Set("ok_button_text",godot.Str(if expand { "扩展为新图" } else { "创建地图" }))
+    let source = GridSource(w)
+    for n in GridPresets() {
+        _ = Node(w,"Square"+n.ToString()).Set("disabled",godot.Flag(GridProblem(source,n,n) != ""))
+    }
+    let twice = Node(w,"DoubleGrid")
+    let canDouble = expand && GridProblem(d,d.width*2,d.height*2) == ""
+    _ = twice.Set("visible",godot.Flag(expand))
+    _ = twice.Set("disabled",godot.Flag(!canDouble))
+    if expand {
+        Label(w,"GridPrompt","当前 "+SizeText(d.width,d.height)+"    可单独增加列数或行数")
+        let note = if d.cursor != d.saved { "新图包含未保存的修改，原文件不变。" } else { "新图保存在本地地图目录，原文件不变。" }
+        Label(w,"GridNote","保留原坐标，向右、向上补平原。\n"+note)
+        SetGrid(w,d.width,d.height)
+    } else {
+        Label(w,"GridPrompt","可分别输入列数和行数，也可以选择常用尺寸")
+        Label(w,"GridNote",if first { "首次创建的平原地图将作为本地主图。\n下次启动自动打开。" } else { "在本地地图目录创建平原地图。\n文件名留空时自动命名。" })
+        SetGrid(w,16,16)
+    }
+    _ = dialog.Call("reset_size")
+    _ = dialog.Call("popup_centered")
+    _ = Node(w,"GridColumns").Call("grab_focus")
+    _ = Node(w,"GridColumns").Call("select_all")
+}
+
+fun SubmitGrid(w: ^Workspace, discard: Bool) {
+    let width = GridNumber(w,"GridColumns")
+    let height = GridNumber(w,"GridRows")
+    let path = GridTarget(w,width,height)
+    let dialog = Node(w,"GridSetup")
+    if path == "" {
+        if discard { _ = dialog.Call("popup_centered") }
+        return
+    }
+    if !w.expanding && !discard && w.doc.cursor != w.doc.saved {
+        w.pending = ""
+        _ = dialog.Call("hide")
+        _ = Node(w,"Discard").Set("dialog_text",godot.Str("放弃当前修改并新建平原地图？"))
+        _ = Node(w,"Discard").Call("popup_centered")
+        return
+    }
+    let d = CreateMap(w.dir,path,width,height,GridSource(w))
+    if d.error != "" {
+        GridMessage(w,d.error,false,true)
+        if discard { _ = dialog.Call("popup_centered") }
+        return
+    }
+    _ = dialog.Call("hide")
+    let action = if w.expanding { "已保留原图并扩展到 " } else { "已创建 " }
+    DisplayDoc(w,w.dir,d,action+SizeText(width,height)+"    "+d.path)
+}

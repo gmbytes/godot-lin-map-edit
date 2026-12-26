@@ -4,14 +4,18 @@ fun Bound(x: F64, lo: F64, hi: F64) -> F64 { if x < lo { lo } else if x > hi { h
 fun FitScale(d: ^Doc, width: F64, height: F64) -> F64 {
     let sx = width/(d.width as F64+1.0)
     let sy = height/(d.height as F64*DY+1.0)
-    (if sx < sy { sx } else { sy }) * 0.97
+    Bound((if sx < sy { sx } else { sy }) * 0.97,0.0,96.0)
+}
+fun GridCenterX(d: ^Doc) -> F64 {
+    // A one-row map has no half-cell offset from odd rows.
+    (d.width as F64-(if d.height == 1 { 1.0 } else { 0.5 }))*0.5
 }
 fun Fit(w: ^Workspace) {
     if w.doc.width == 0 { return }
     w.fit = true
     let size = Node(w,"Canvas").Get("size").Position()
     w.scale = FitScale(w.doc,size.x as F64,size.y as F64)
-    w.cx = (w.doc.width as F64-0.5)/2.0
+    w.cx = GridCenterX(w.doc)
     w.cy = (w.doc.height-1) as F64*DY/2.0
     w.hover = -1
 }
@@ -20,7 +24,7 @@ fun Center(w: ^Workspace, at: I64) {
     let y = at/w.doc.width
     w.cx = WorldX(at%w.doc.width,y)
     w.cy = y as F64*DY
-    w.scale = 40.0
+    if w.scale < 40.0 { w.scale = 40.0 }
     w.hover = at
     Redraw(w)
 }
@@ -33,6 +37,7 @@ fun Zoom(w: ^Workspace, factor: F64, x: F64, y: F64) {
     w.fit = false
     let size = Node(w,"Canvas").Get("size").Position()
     let old = w.scale
+    if old <= 0.0 { return }
     w.scale = Bound(old*factor,FitScale(w.doc,size.x as F64,size.y as F64)*0.75,112.0)
     w.cx += x*(1.0/old-1.0/w.scale)
     w.cy -= y*(1.0/old-1.0/w.scale)
@@ -53,10 +58,10 @@ fun Draw(w: ^Workspace, mini: Bool) {
     if d.width == 0 || width < 1.0 || height < 1.0 || w.scale <= 0.0 { return }
     if !mini { w.drawn = true }
     let s = if mini { FitScale(d,width,height) } else { w.scale }
-    let ox = width*0.5-(if mini { (d.width as F64-0.5)*0.5 } else { w.cx })*s
+    let ox = width*0.5-(if mini { GridCenterX(d) } else { w.cx })*s
     let oy = height*0.5+(if mini { (d.height-1) as F64*DY*0.5 } else { w.cy })*s
     if mini || s < 19.0 {
-        let rect = godot.Rectangle(ox-0.25*s,oy-(d.height as F64-0.5)*s*DY,d.width as F64*s,d.height as F64*DY*s)
+        let rect = godot.Rectangle(ox-(if d.height == 1 { 0.5 } else { 0.25 })*s,oy-(d.height as F64-0.5)*s*DY,d.width as F64*s,d.height as F64*DY*s)
         _ = canvas.Call("draw_texture_rect",w.overview.Read(),rect,godot.Flag(false))
         if mini {
             let view = Node(w,"Canvas").Get("size").Position()
@@ -212,7 +217,7 @@ fun Input(w: ^Workspace, v: godot.V, mini: Bool) {
     if mini {
         if key == 1 && pressed {
             let s = FitScale(d,size.x as F64,size.y as F64)
-            let at = Nearest(d,(d.width as F64-0.5)*0.5+dx/s,(d.height-1) as F64*DY*0.5-dy/s)
+            let at = Nearest(d,GridCenterX(d)+dx/s,(d.height-1) as F64*DY*0.5-dy/s)
             if at >= 0 { Center(w,at) }
         }
         return

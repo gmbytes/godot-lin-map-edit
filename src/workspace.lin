@@ -13,7 +13,9 @@ fun Refresh(w: ^Workspace) {
         _ = Node(w,name).Set("disabled",godot.Flag(locked))
     }
     _ = Node(w,"Browse").Set("disabled",godot.Flag(w.dir == ""))
-    _ = Node(w,"Primary").Set("visible",godot.Flag(loaded && d.path != w.home+"/"+MAP_FILE))
+    _ = Node(w,"NewMap").Set("disabled",godot.Flag(w.dir == ""))
+    _ = Node(w,"ExpandMap").Set("disabled",godot.Flag(!loaded))
+    _ = Node(w,"Primary").Set("visible",godot.Flag(loaded && d.path != w.primary && InUse(w.primary)))
     _ = Node(w,"Undo").Set("disabled",godot.Flag(d.cursor == 0))
     _ = Node(w,"Redo").Set("disabled",godot.Flag(d.cursor >= d.edits.Len()))
     var i: I64 = 0
@@ -21,10 +23,13 @@ fun Refresh(w: ^Workspace) {
         _ = Node(w,name).Call("set_pressed_no_signal",godot.Flag(i == w.mode))
         i += 1
     }
-    if !loaded { return }
+    if !loaded {
+        Label(w,"Document",if w.dir == "" { "请选择地形资源" } else { "请选择「新建地图」或「打开副本」" })
+        return
+    }
     let mark = if d.cursor != d.saved { "●  " } else { "" }
-    let kind = if d.path == w.home+"/"+MAP_FILE { "主图" } else if d.writable { "副本" } else { "副本 · 原文件保护" }
-    Label(w,"Document",mark+kind+"    120 × 120    "+d.cities.Len().ToString()+" 座城池    "+FilePart(d.path))
+    let kind = if d.path == w.primary { "主图" } else if d.writable { "副本" } else { "副本 · 原文件保护" }
+    Label(w,"Document",mark+kind+"    "+SizeText(d.width,d.height)+"    "+d.cities.Len().ToString()+" 座城池    "+FilePart(d.path))
     _ = Node(w,"Document").Set("tooltip_text",godot.Str(d.path+"\n地形配置  "+d.profile))
 }
 fun Redraw(w: ^Workspace) {
@@ -80,19 +85,32 @@ fun Project(w: ^Workspace, client: String) {
         Status(w,"请先保存本地地图，再更换资源目录")
         return
     }
-    if w.doc.width == 0 { w.dir = dir; Refresh(w) }
-    ShowDoc(w,dir,if w.doc.width == 0 { w.home+"/"+MAP_FILE } else { w.doc.path })
+    if w.doc.width == 0 {
+        w.dir = dir
+        w.primary = PrimaryPath(w.home)
+        Refresh(w)
+        if !InUse(w.primary) {
+            Status(w,"请新建本地主图，或打开已有的地图副本")
+            OpenGrid(w,false)
+            return
+        }
+    }
+    ShowDoc(w,dir,if w.doc.width == 0 { w.primary } else { w.doc.path })
 }
 fun SwitchTo(w: ^Workspace, path: String) {
     if w.doc.cursor != w.doc.saved {
         w.pending = path
+        _ = Node(w,"Discard").Set("dialog_text",godot.Str("放弃当前修改并打开选中的地图？"))
         _ = Node(w,"Discard").Call("popup_centered")
     } else { ShowDoc(w,w.dir,path) }
 }
 fun ShowDoc(w: ^Workspace, dir: String, path: String) {
     let local = path == w.home+"/"+FilePart(path)
-    let d = if path == w.home+"/"+MAP_FILE { OpenDoc(dir,w.home) } else { ReadMap(dir,path,local,w.doc.profile) }
+    let d = ReadMap(dir,path,local,if path == w.primary { "" } else { w.doc.profile })
     if d.error != "" { Status(w,d.error); return }
+    DisplayDoc(w,dir,d,"双击画布放大，或搜索坐标和城名    Ctrl+S 保存本地地图")
+}
+fun DisplayDoc(w: ^Workspace, dir: String, d: ^Doc, message: String) {
     Unload(w)
     w.doc = d
     w.ground = false
@@ -102,6 +120,8 @@ fun ShowDoc(w: ^Workspace, dir: String, path: String) {
     w.drag = 0
     w.hover = -1
     w.query = ""
+    w.hits = 0
+    _ = Node(w,"Search").Call("clear")
     _ = Node(w,"Project").Set("tooltip_text",godot.Str(dir))
     let palette = Node(w,"Palette")
     _ = palette.Call("clear")
@@ -124,7 +144,7 @@ fun ShowDoc(w: ^Workspace, dir: String, path: String) {
         Status(w,"无法记录资源目录，下次启动时请重新选择")
     } else if w.missing > 0 {
         Status(w,"缺少 "+w.missing.ToString()+" 张图块，已用颜色标记。请检查 Tiles 和图像资源")
-    } else { Status(w,"双击画布放大，或搜索坐标和城名    Ctrl+S 保存本地地图") }
+    } else { Status(w,message) }
     Println("MAP_OPENED "+FilePart(d.path)+" tiles="+d.brushes.Len().ToString()+" missing="+w.missing.ToString())
 }
 fun WorkDir(w: ^Workspace) -> String {
@@ -134,10 +154,12 @@ fun WorkDir(w: ^Workspace) -> String {
 }
 fun CopyName(w: ^Workspace, dir: String) -> String {
     let file = FilePart(w.doc.path)
-    let base = file.Slice(0,file.Len()-6)+"_edit"
+    FreeName(dir,file.Slice(0,file.Len()-6)+"_edit")
+}
+fun FreeName(dir: String, base: String) -> String {
     var name = base+".bytes"
     var seq: I64 = 1
-    for fs.Exists(dir+"/"+name) || fs.Exists(dir+"/"+name+".editor.json") {
+    for InUse(dir+"/"+name) {
         seq += 1
         name = base+"_"+seq.ToString()+".bytes"
     }
@@ -215,11 +237,12 @@ fun Dispatch(w: ^Workspace, cmd: I64, v: godot.V) {
         if w.frame >= 5 { return }
         w.frame += 1
         if w.frame == 2 { Startup(w) }
+        if w.frame == 3 && os.Env("MAP_TEST") != "" { CheckFirstGrid(w) }
         if w.frame == 5 && os.Env("MAP_TEST") != "" && RunChecks() && CheckUI(w) { Println("MAP_TEST_OK") }
         return
     }
     let d = w.doc
-    if cmd <= 21 { EndDrag(w,false) }
+    if cmd <= 21 || cmd == 31 || cmd == 32 { EndDrag(w,false) }
     if cmd == 1 {
         if d.cursor != d.saved { Status(w,"请先保存本地地图，再更换资源目录"); return }
         _ = Node(w,"Choose").Call("popup_centered_ratio",godot.Real(0.75))
@@ -243,7 +266,7 @@ fun Dispatch(w: ^Workspace, cmd: I64, v: godot.V) {
     if cmd >= 7 && cmd <= 9 { Tool(w,cmd-7) }
     if cmd == 10 || cmd == 12 { Zoom(w,if cmd == 10 { 0.6 } else { 1.7 },0.0,0.0) }
     if cmd == 11 { Fit(w); Redraw(w) }
-    if cmd == 13 { SwitchTo(w,w.home+"/"+MAP_FILE) }
+    if cmd == 13 { SwitchTo(w,w.primary) }
     if cmd == 14 { SelectBrush(w,v.Integer()); Tool(w,if w.mode == 2 { 2 } else { 1 }) }
     if cmd == 15 { w.radius = v.Integer(); Redraw(w) }
     if cmd == 16 { w.level = Node(w,"Level").Call("get_selected_id").Integer() }
@@ -251,7 +274,9 @@ fun Dispatch(w: ^Workspace, cmd: I64, v: godot.V) {
     if cmd == 18 { Project(w,Text(v)) }
     if cmd == 19 { SwitchTo(w,Text(v).Replace("\\","/")) }
     if cmd == 20 { SaveAs(w,Text(v).Replace("\\","/")) }
-    if cmd == 21 { ShowDoc(w,w.dir,w.pending) }
+    if cmd == 21 {
+        if w.pending == "" { SubmitGrid(w,true) } else { ShowDoc(w,w.dir,w.pending) }
+    }
     if cmd == 22 || cmd == 24 { Draw(w,cmd == 24) }
     if cmd == 23 || cmd == 25 { Input(w,v,cmd == 25) }
     if cmd == 26 { w.hover = -1; Redraw(w) }
@@ -264,6 +289,15 @@ fun Dispatch(w: ^Workspace, cmd: I64, v: godot.V) {
         Tool(w,0)
         GroundLayer(w,v.Integer() == 1)
     }
+    if cmd == 31 || cmd == 32 { OpenGrid(w,cmd == 32) }
+    if cmd == 33 { SubmitGrid(w,false) }
+    if cmd == 34 { PreviewGrid(w) }
+    if cmd == 35 { SetGrid(w,d.width*2,d.height*2) }
+    if cmd == 36 {
+        _ = Node(w,"GridRows").Call("grab_focus")
+        _ = Node(w,"GridRows").Call("select_all")
+    }
+    if cmd > 100 { SetGrid(w,cmd-100,cmd-100) }
     if cmd == 30 {
         let folder = WorkDir(w)
         if fs.IsDir(folder) { _ = godot.Singleton("OS").Call("shell_open",godot.Str(folder)) }

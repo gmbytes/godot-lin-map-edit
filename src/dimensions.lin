@@ -1,0 +1,78 @@
+//! New maps and expansions use the same row builder. An empty source
+//! means a fresh map. A populated source is borrowed, never modified.
+import std.fs
+
+fun GridProblem(source: ^Doc, width: I64, height: I64) -> String {
+    let problem = SizeProblem(width,height)
+    if problem != "" || source.width == 0 { return problem }
+    if width < source.width || height < source.height {
+        return "为保留原图，列数和行数都不能小于当前尺寸"
+    }
+    if width == source.width && height == source.height { return "请输入更大的列数或行数，另一项可保持不变" }
+    if !ValidGrid(source) || source.error != "" { return "当前地图数据不完整，无法扩展" }
+    if source.data.Len()+(width*height-source.width*source.height)*CELL > MAX_FILE {
+        return "扩展后文件过大，请减小尺寸"
+    }
+    ""
+}
+
+fun BuildGrid(d: ^Doc, source: ^Doc, dir: String) -> String {
+    let count = source.width*source.height
+    let tail = if count > 0 { source.data.Len()-Offset(count) } else { EMPTY_TABLES }
+    let b = d.data
+    b.Reserve(Offset(d.width*d.height)+tail)
+    for _ in 0..8 { b.Push(0) }
+    Write32(b,0,d.width)
+    Write32(b,4,d.height)
+    let plains: List[U8] = []
+    plains.Reserve(d.width*CELL)
+    for _ in 0..(d.width*CELL) { plains.Push(0) }
+    for x in 0..d.width { plains[x*CELL] = 2 }
+    for y in 0..d.height {
+        if y < source.height {
+            let start = Offset(y*source.width)
+            let bytes = source.width*CELL
+            b.AppendSlice(source.data.AsSlice()[start..(start+bytes)])
+            b.AppendSlice(plains.AsSlice()[bytes..plains.Len()])
+        } else { b.AppendAll(plains) }
+    }
+    if count == 0 {
+        for _ in 0..EMPTY_TABLES { b.Push(0) }
+        return ""
+    }
+    // The last three fields are stronghold, player city and mountain
+    // centre indices. The preceding city ID and area IDs are stable IDs.
+    if d.width != source.width {
+        for y in 0..source.height {
+            for x in 0..source.width {
+                let p = Offset(y*d.width+x)
+                for k in 0..3 {
+                    if CellReference(d,p+35+4*k,source.width,count) < 0 {
+                        return "原图地块的关联对象越界，已停止扩展"
+                    }
+                }
+            }
+        }
+    }
+    b.AppendSlice(source.data.AsSlice()[Offset(count)..source.data.Len()])
+    if !Objects(d,dir,source.width,count) { return "地图对象超出原图范围，已停止扩展" }
+    ""
+}
+
+fun CreateMap(dir: String, path: String, width: I64, height: I64, source: ^Doc) -> ^Doc {
+    let d = box Doc{path:path;width:width;height:height;profile:source.profile}
+    d.error = GridProblem(source,width,height)
+    if d.error != "" { return d }
+    if !ValidName(path) || InUse(path) { d.error = "请使用未占用的 .bytes 文件名"; return d }
+    if d.profile == "" {
+        d.profile = if fs.Exists(dir+"/Config/Map_World_02/TerrainEditConfig.txt") { "Map_World_02" } else { "Common" }
+    }
+    if !LoadTerrain(d,dir) { d.error = "请选择包含地形配置的 client 资源目录"; return d }
+    if (match d.tiles.Get(2) { .Some(t) => t.kind; .None => 0 }) != 1 {
+        d.error = "地形配置缺少平原地表"
+        return d
+    }
+    d.error = BuildGrid(d,source,dir)
+    if d.error == "" { d.error = WriteDoc(d,path,false) }
+    d
+}

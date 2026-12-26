@@ -1,4 +1,4 @@
-//! The local 120 x 120 map keeps its original byte buffer, including
+//! Local maps keep their original byte buffer, including
 //! object order and floating-point bits. A brush only replaces bytes 0..5.
 import std.fs
 import std.strings
@@ -7,8 +7,12 @@ import std.time
 import std.hash
 
 const CELL = 47
-const MAP_SIDE = 120
-const MAP_FILE = "Map_World_02_120x120.bytes"
+const LEGACY_MAP = "Map_World_02_120x120.bytes"
+const PRIMARY_MAP = "Main.bytes"
+const MAX_SIDE = 4096
+const MAX_CELLS = 4194304
+const MAX_FILE = 256*1024*1024
+const EMPTY_TABLES = 9*4
 struct City { id: I64; at: I64; name: String }
 struct Terrain {
     id: I64
@@ -41,6 +45,9 @@ struct Doc {
 fun Read32(b: List[U8], i: I64) -> I64 {
     (b[i] as I64 << 24) | (b[i+1] as I64 << 16) | (b[i+2] as I64 << 8) | b[i+3] as I64
 }
+fun Write32(b: List[U8], i: I64, value: I64) {
+    for k in 0..4 { b[i+k] = ((value >> ((3-k)*8)) & 255) as U8 }
+}
 fun Offset(at: I64) -> I64 { 8 + CELL*at }
 fun ReadText(path: String) -> String {
     match fs.ReadText(path) { .Ok(s) => s; .Err(_) => "" }
@@ -61,6 +68,23 @@ fun FilePart(path: String) -> String {
 fun ValidName(path: String) -> Bool {
     let file = FilePart(path).ToAsciiLower()
     file.EndsWith(".bytes") && !file.EndsWith("_server.bytes") && !file.EndsWith("_client.bytes") && SimpleName(file.Slice(0,file.Len()-6))
+}
+fun InUse(path: String) -> Bool { fs.Exists(path) || fs.Exists(path+".editor.json") }
+fun PrimaryPath(home: String) -> String {
+    let old = home+"/"+LEGACY_MAP
+    if InUse(old) { old } else { home+"/"+PRIMARY_MAP }
+}
+fun SizeText(width: I64, height: I64) -> String { width.ToString()+" × "+height.ToString() }
+fun SizeProblem(width: I64, height: I64) -> String {
+    if width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE {
+        return "列数和行数请填写 1 到 "+MAX_SIDE.ToString()+" 的整数"
+    }
+    if width*height > MAX_CELLS { return "总格数不能超过 "+MAX_CELLS.ToString()+"，请减小列数或行数" }
+    ""
+}
+fun ValidGrid(d: ^Doc) -> Bool {
+    SizeProblem(d.width,d.height) == "" && d.data.Len() >= Offset(d.width*d.height)+EMPTY_TABLES &&
+        d.data.Len() <= MAX_FILE && Read32(d.data,0) == d.width && Read32(d.data,4) == d.height
 }
 // A matching sidecar identifies the configuration and an editor-created file.
 fun Profile(path: String) -> String {
@@ -93,12 +117,27 @@ fun LoadTerrain(d: ^Doc, dir: String) -> Bool {
     d.brushes.Len() > 0
 }
 
-// Sections after the fixed-size cells. Check lengths before walking a range.
-// Road offsets and city border lists have their own non-cell keys.
-fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
-    let n = d.width*d.height
+// A linear cell index changes when the row stride changes. Only the new
+// buffer is rewritten. Loading a file uses its own stride and never writes.
+fun CellReference(d: ^Doc, p: I64, stride: I64, count: I64) -> I64 {
+    let at = Read32(d.data,p)
+    if at >= count { return -1 }
+    if stride == d.width { return at }
+    let next = at/stride*d.width+at%stride
+    Write32(d.data,p,next)
+    next
+}
+
+// Walk the nine object sections in file order. When expanding, the copied
+// tables still refer to the source grid until this pass fixes each index.
+fun Objects(d: ^Doc, dir: String, stride: I64, sourceCells: I64) -> Bool {
+    let names: Map[I64,String] = Map.New()
+    for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
+        let f = row.Split("\t")
+        if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
+    }
     let b = d.data
-    var p = Offset(n)
+    var p = Offset(d.width*d.height)
     for section in 0..9 {
         if p+4 > b.Len() { return false }
         let count = Read32(b,p)
@@ -108,8 +147,14 @@ fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
             if section == 6 || section == 7 {
                 if p+8 > b.Len() { return false }
                 let size = Read32(b,p+4)
-                p += 8 + size*(if section == 6 { 12 } else { 4 })
-                if p > b.Len() { return false }
+                // Keep road/region IDs and the two offset floats intact.
+                let step = if section == 6 { 12 } else { 4 }
+                p += 8
+                if size > (b.Len()-p)/step { return false }
+                for _ in 0..size {
+                    if CellReference(d,p,stride,sourceCells) < 0 { return false }
+                    p += step
+                }
                 continue
             }
             let city = section == 0
@@ -117,8 +162,8 @@ fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
             let point = section == 3
             let header = if city { 12 } else if section == 1 || point { 9 } else if section == 2 || section == 8 { 10 } else { 8 }
             if p+header > b.Len() { return false }
-            let at = Read32(b,p+(if city || group { header-4 } else { header-8 }))
-            if at >= n { return false }
+            let at = CellReference(d,p+(if city || group { header-4 } else { header-8 }),stride,sourceCells)
+            if at < 0 { return false }
             if city {
                 let id = Read32(b,p+4)
                 d.cities.Push(City{id:id;at:at;name:names.Get(id) ?? id.ToString()})
@@ -131,8 +176,8 @@ fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
             p += 4
             if cells > (b.Len()-p)/4 { return false }
             for _ in 0..cells {
-                let index = Read32(b,p)
-                if index >= n { return false }
+                let index = CellReference(d,p,stride,sourceCells)
+                if index < 0 { return false }
                 d.locked.Set(index,true)
                 p += 4
             }
@@ -142,32 +187,9 @@ fun Objects(d: ^Doc, names: Map[I64,String]) -> Bool {
     p == b.Len()
 }
 
-// A fresh installation gets a plain field, never a crop of a client map.
-// An incomplete pair must be repaired, not replaced by a fresh document.
+// A missing or incomplete pair must never be replaced during startup.
 fun OpenDoc(dir: String, home: String) -> ^Doc {
-    let path = home+"/"+MAP_FILE
-    let d = box Doc{path:path}
-    if home == "" || !fs.IsDir(home) { d.error = "本地地图目录不可用"; return d }
-    if !fs.Exists(path) && !fs.Exists(path+".editor.json") {
-        d.profile = if fs.Exists(dir+"/Config/Map_World_02/TerrainEditConfig.txt") { "Map_World_02" } else { "Common" }
-        if !LoadTerrain(d,dir) { d.error = "请选择包含地形配置的 client 资源目录"; return d }
-        if (match d.tiles.Get(2) { .Some(t) => t.kind; .None => 0 }) != 1 {
-            d.error = "地形配置缺少平原地表"
-            return d
-        }
-        d.width = MAP_SIDE
-        d.height = MAP_SIDE
-        let n = MAP_SIDE*MAP_SIDE
-        let length = Offset(n)+36
-        d.data.Reserve(length)
-        for _ in 0..length { d.data.Push(0) }
-        d.data[3] = MAP_SIDE as U8
-        d.data[7] = MAP_SIDE as U8
-        for i in 0..n { d.data[Offset(i)] = 2 }
-        d.error = SaveDoc(d)
-        return d
-    }
-    ReadMap(dir,path,true,"")
+    ReadMap(dir,PrimaryPath(home),true,"")
 }
 
 // The primary must have its own metadata. A manually chosen standalone
@@ -175,15 +197,15 @@ fun OpenDoc(dir: String, home: String) -> ^Doc {
 // its source. No map is ever discovered by scanning the client directory.
 fun ReadMap(dir: String, path: String, local: Bool, fallback: String) -> ^Doc {
     let d = box Doc{path:path}
-    if !ValidName(path) { d.error = "请选择 120 × 120 的地图副本 .bytes"; return d }
+    if !ValidName(path) { d.error = "请选择地图副本 .bytes"; return d }
     let marked = fs.Exists(path+".editor.json")
     d.profile = if marked { Profile(path) } else { fallback }
     if d.profile == "" { d.error = "地图配置缺失或不匹配，请检查同名 .editor.json"; return d }
     if !LoadTerrain(d,dir) { d.error = "缺少地形配置，请检查资源目录中的 Config/"+d.profile; return d }
     match fs.Stat(path) {
         .Ok(info) => {
-            if !info.isFile || info.size < Offset(MAP_SIDE*MAP_SIDE)+36 || info.size > 32*1024*1024 {
-                d.error = "仅支持 120 × 120 地图，文件大小异常"
+            if !info.isFile || info.size < Offset(1)+EMPTY_TABLES || info.size > MAX_FILE {
+                d.error = "地图文件大小异常"
                 return d
             }
         }
@@ -193,18 +215,11 @@ fun ReadMap(dir: String, path: String, local: Bool, fallback: String) -> ^Doc {
         .Ok(data) => { d.data = data }
         .Err(_) => { d.error = "无法读取 "+path; return d }
     }
-    if d.data.Len() < Offset(MAP_SIDE*MAP_SIDE)+36 || Read32(d.data,0) != MAP_SIDE || Read32(d.data,4) != MAP_SIDE {
-        d.error = "只支持 120 × 120 的本地地图"
-        return d
-    }
-    d.width = MAP_SIDE
-    d.height = MAP_SIDE
-    let names: Map[I64,String] = Map.New()
-    for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
-        let f = row.Split("\t")
-        if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
-    }
-    if !Objects(d,names) { d.error = "地图对象表不完整或格式不匹配，已拒绝载入"; return d }
+    if d.data.Len() < 8 { d.error = "地图文件头不完整"; return d }
+    d.width = Read32(d.data,0)
+    d.height = Read32(d.data,4)
+    if !ValidGrid(d) { d.error = "地图尺寸超出范围或地块数据不完整"; return d }
+    if !Objects(d,dir,d.width,d.width*d.height) { d.error = "地图对象表不完整或格式不匹配，已拒绝载入"; return d }
     d.writable = local && marked
     d.fingerprint = hash.Fnv1a64(d.data.AsSlice())
     d
@@ -227,12 +242,12 @@ fun SaveDoc(d: ^Doc) -> String {
 // Save As always creates a new pair. Only a trusted current document may
 // be updated, and its bytes are checked before replacing the old file.
 fun WriteDoc(d: ^Doc, path: String, replacing: Bool) -> String {
-    if d.width != MAP_SIDE || d.height != MAP_SIDE || d.path == "" || d.error != "" || d.brushes.Len() == 0 {
-        return "未打开可编辑的 120 × 120 地图"
+    if !ValidGrid(d) || d.path == "" || d.error != "" || d.brushes.Len() == 0 {
+        return "未打开可编辑的地图"
     }
     if !ValidName(path) { return "请使用新的 .bytes 文件名" }
     let meta = path+".editor.json"
-    if !replacing && (fs.Exists(path) || fs.Exists(meta)) { return "文件已存在，请为副本选择新文件名" }
+    if !replacing && InUse(path) { return "文件已存在，请为副本选择新文件名" }
     if replacing {
         if !d.writable || path != d.path { return "当前文件受保护，请另存为新副本" }
         if Profile(path) != d.profile { return "地图配置已变化，请另存为新副本" }
