@@ -1,0 +1,8 @@
+[package]
+lin = "=0.21.3"
+name = "map_edit"
+version = "0.1.0"
+entry = "src"
+
+[dependencies]
+godot = { path = "godot" }

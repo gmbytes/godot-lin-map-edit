@@ -1,0 +1,7 @@
+[configuration]
+entry_symbol = "lin_map_editor_init"
+compatibility_minimum = "4.8"
+reloadable = false
+
+[libraries]
+windows.x86_64 = "res://addons/godot_lin_map_edit/map_edit.dll"

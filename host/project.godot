@@ -1,0 +1,7 @@
+config_version=5
+
+[application]
+config/name="Lin Map Studio"
+
+[rendering]
+renderer/rendering_method="gl_compatibility"

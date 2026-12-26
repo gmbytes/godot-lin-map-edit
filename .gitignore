@@ -1,0 +1,8 @@
+.lin/
+.godot/
+bin/
+*.dll
+*.exe
+*.bytes
+*.pdb
+*.log
