@@ -49,6 +49,7 @@ fun Paint(d: ^Doc, at: I64, t: Terrain, level: I64, erase: Bool) -> Bool {
     if at < 0 || at >= d.width*d.height { return false }
     let p = Offset(at)
     let b = d.data
+    if d.plan && Read32(b,p+31)!=0 { return false }
     let before = Fields(d,at)
     let id = if erase { 0 as U8 } else { t.id as U8 }
     if t.kind == 1 {

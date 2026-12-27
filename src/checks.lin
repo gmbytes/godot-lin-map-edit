@@ -114,7 +114,7 @@ fun FileChecks(dir: String) -> Bool {
 fun RunChecks() -> Bool {
     let base = os.Env("MAP_TEST")+"/checks_"+time.NowNanos().ToString()
     Fixture(base)
-    RoundTrip(base) && FileChecks(base) && CheckGridData(base)
+    RoundTrip(base) && FileChecks(base) && CheckGridData(base) && CheckPlan(base+"/plan")
 }
 
 fun Mouse(w: ^Workspace, down: Bool, x: F64, y: F64) {
@@ -187,6 +187,7 @@ fun CheckUI(w: ^Workspace) -> Bool {
     Println("MAP_PRIMARY_OK "+SizeText(d.width,d.height)+" cities="+w.doc.cities.Len().ToString()+" files=1")
     if !CheckCopies(w) { Println("MAP_COPIES_FAILED"); return false }
     if !CheckGridUI(w) { Println("MAP_GRID_UI_FAILED "+Text(Node(w,"GridSummary").Get("text"))); return false }
+    if !CheckPlanUI(w) { Println("MAP_PLAN_UI_FAILED"); return false }
     Println("MAP_UI_VERIFIED "+w.doc.path)
     true
 }

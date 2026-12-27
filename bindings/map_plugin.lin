@@ -19,6 +19,20 @@ unsafe var unsaved: Bool = false
 
 pub fun EditorDirty(value: Bool) { unsaved = value }
 
+// Project the client's terrain image straight onto the same point-up hex
+// that is used for hit tests. The four-point strip draws three shared edges.
+pub fun EditorHex(x: F64, y: F64, w: F64, h: F64, strip: Bool) -> V {
+    let left=(x-w*0.5) as F32
+    let right=(x+w*0.5) as F32
+    let top=(y-h*0.25) as F32
+    let bottom=(y+h*0.25) as F32
+    var pts: Array[Vector2,6]=[
+        Vector2.New(left,bottom),Vector2.New(left,top),
+        Vector2.New(x as F32,(y-h*0.5) as F32),Vector2.New(right,top),
+        Vector2.New(right,bottom),Vector2.New(x as F32,(y+h*0.5) as F32)]
+    V{slot:StackPut(35,pts.AsPtr() as USize,if strip { 32 } else { 48 })}
+}
+
 pub unsafe fun EditorSetup(proc: USize, lib: USize, notify: USize, show: USize, save: USize) -> Bool {
     if !Start(proc,lib) { return false }
     let get = proc as ffi.CFunc[(*ffi.CChar) -> USize]

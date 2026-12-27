@@ -29,6 +29,8 @@ fun Texture(w: ^Workspace, id: I64) -> godot.V {
     godot.Nil()
 }
 fun Unload(w: ^Workspace) {
+    w.paper = box PlanArt{}
+    if w.printing>0 { StopExport(w) }
     for _, t in w.textures { _ = t.Release() }
     w.textures = Map.New()
     _ = w.overview.Release()
@@ -117,6 +119,7 @@ fun LoadTextures(w: ^Workspace) {
     TileTexture(w,0,"")
     TileTexture(w,-1,"")
     for id,t in w.doc.tiles { TileTexture(w,id,Sprite(w.dir,t.icon,paths)) }
+    if w.doc.plan { LoadPlanAssets(w) }
 }
 fun Step(d: ^Doc) -> I64 {
     var step: I64 = 1
@@ -130,6 +133,7 @@ fun VisibleLayer(w: ^Workspace, p: I64) -> I64 {
 // terrain and cities easy to distinguish.
 fun OverviewColor(w: ^Workspace, p: I64) -> I64 {
     let id = VisibleLayer(w,p)
+    if w.doc.plan { if let .Some(t)=w.doc.tiles.Get(id) { return t.tint } }
     if !w.ground && w.doc.data[p+3] > 0 {
         let base = Tint(w.doc.data[p] as I64)
         return ((base & 0xfcfcfc) >> 2)*3 + ((Tint(id) & 0xfcfcfc) >> 2)
@@ -154,6 +158,10 @@ fun BuildOverview(w: ^Workspace) {
     for c in d.cities {
         let x = (c.at%d.width)/step
         let y = (c.at/d.width)/step
+        if d.plan {
+            Pixel(pixels,((height-1-y)*width+x)*4,c.tint,255)
+            continue
+        }
         for j in (y-2)..(y+3) {
             for i in (x-2)..(x+3) {
                 if i >= 0 && i < width && j >= 0 && j < height {

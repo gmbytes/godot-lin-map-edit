@@ -13,7 +13,15 @@ const MAX_SIDE = 4096
 const MAX_CELLS = 4194304
 const MAX_FILE = 256*1024*1024
 const EMPTY_TABLES = 9*4
-struct City { id: I64; at: I64; name: String }
+struct City {
+    id: I64
+    at: I64
+    name: String
+    size: I64 = 0
+    tint: I64 = 0
+    badge: String = ""
+    symbol: String = ""
+}
 struct Terrain {
     id: I64
     kind: I64
@@ -21,6 +29,9 @@ struct Terrain {
     icon: String
     obstacle: I64
     levels: List[I64]
+    point: I64 = 0
+    tint: I64 = 0
+    style: String = ""
 }
 struct Delta { at: I64; before: I64; after: I64 }
 struct Doc {
@@ -30,6 +41,8 @@ struct Doc {
     path: String = ""
     writable: Bool = false
     profile: String = ""
+    palette: String = ""
+    plan: Bool = false
     error: String = ""
     tiles: Map[I64,Terrain] = Map.New()
     brushes: List[I64] = []
@@ -97,7 +110,8 @@ fun Profile(path: String) -> String {
 
 fun LoadTerrain(d: ^Doc, dir: String) -> Bool {
     if !SimpleName(d.profile) { return false }
-    let path = dir+"/Config/"+d.profile+"/TerrainEditConfig.txt"
+    d.palette = PaletteDir(d,dir)
+    let path = d.palette+"/TerrainEditConfig.txt"
     for line in ReadText(path).Split("\n") {
         let row = line.Trim().Split("\t")
         if row.Len() < 13 { continue }
@@ -110,7 +124,10 @@ fun LoadTerrain(d: ^Doc, dir: String) -> Bool {
             let n = I64.Parse(level) ?? -1
             if n > 0 && n <= 255 { levels.Push(n) }
         }
-        d.tiles.Set(id,Terrain{id:id;kind:kind;title:row[3];icon:row[12];obstacle:obstacle;levels:levels})
+        let style = if d.plan && row.Len() >= 15 { row[14] } else { "" }
+        let tint = if d.plan { PlanRGB(row[11],Tint(id)) } else { Tint(id) }
+        d.tiles.Set(id,Terrain{id:id;kind:kind;title:row[3];icon:row[12];obstacle:obstacle;levels:levels;
+            point:I64.Parse(row[6]) ?? 0;tint:tint;style:style})
         if kind == 1 || kind == 3 || kind == 4 || (kind == 2 && levels.Len() > 0) { d.brushes.Push(id) }
     }
     d.brushes.Sort()
@@ -131,10 +148,11 @@ fun CellReference(d: ^Doc, p: I64, stride: I64, count: I64) -> I64 {
 // Walk the nine object sections in file order. When expanding, the copied
 // tables still refer to the source grid until this pass fixes each index.
 fun Objects(d: ^Doc, dir: String, stride: I64, sourceCells: I64) -> Bool {
-    let names: Map[I64,String] = Map.New()
-    for row in ReadText(dir+"/Config/"+d.profile+"/CityEditConfig.txt").Split("\n") {
+    let names: Map[I64,List[String]] = Map.New()
+    let config = if d.palette == "" { dir+"/Config/"+d.profile } else { d.palette }
+    for row in ReadText(config+"/CityEditConfig.txt").Split("\n") {
         let f = row.Split("\t")
-        if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f[5]) }
+        if f.Len() >= 6 { names.Set(I64.Parse(f[0]) ?? -1,f) }
     }
     let b = d.data
     var p = Offset(d.width*d.height)
@@ -166,7 +184,12 @@ fun Objects(d: ^Doc, dir: String, stride: I64, sourceCells: I64) -> Bool {
             if at < 0 { return false }
             if city {
                 let id = Read32(b,p+4)
-                d.cities.Push(City{id:id;at:at;name:names.Get(id) ?? id.ToString()})
+                if p+header+4 > b.Len() { return false }
+                let row = names.Get(id) ?? []
+                let styled = d.plan && row.Len() >= 20
+                d.cities.Push(City{id:id;at:at;name:if row.Len() >= 6 { row[5] } else { id.ToString() };
+                    size:Read32(b,p+header);tint:if styled { PlanRGB(row[18],0x225c50) } else { 0 };
+                    badge:if styled { row[3] } else { "" };symbol:if styled { row[19] } else { "" }})
             }
             d.locked.Set(at,true)
             p += header

@@ -1,0 +1,124 @@
+//! Only use the selected client's existing sprites. Unlike the stock
+//! hex brushes, the preview icons are displayed straight from the atlas.
+import std.fs
+import std.strings
+import godot
+
+struct Span { x: I64; y: I64; u: I64; v: I64 }
+struct RingNote { key: String; name: String; text: String; tint: I64 }
+struct GroundRef { id: I64; span: F64; inset: F64 }
+struct Landmark { at: I64; tile: I64; key: String; width: I64; height: I64 }
+struct PlanArt {
+    brand: String = ""
+    title: String = "地图规划"
+    bridges: List[Span] = []
+    rings: List[RingNote] = []
+    icons: Map[String,I64] = Map.New()
+    surfaces: Map[I64,GroundRef] = Map.New()
+    landmarks: List[Landmark] = []
+}
+
+fun SourceSprite(w: ^Workspace, line: List[String], id: I64) -> Bool {
+    if line.Len()!=3 { return false }
+    let file=line[2]
+    let ui=file.StartsWith("GameMain/UI/Atlas/") || file.StartsWith("GameMain/UI/Textures/city/")
+    let land=file.StartsWith("Art/Environment/Map/Map_World/") || file.StartsWith("WorldMapEditor/ArtImages/")
+    if !(ui || land) || !file.EndsWith(".png") { return false }
+    for part in file.Split("/") { if !SimpleName(part) { return false } }
+    let path=w.dir+"/../"+file
+    if !fs.Exists(path) { return false }
+    let src=godot.Static("Image","load_from_file",godot.Str(path))
+    if !src.Valid() || src.Call("is_empty").Boolean() { return false }
+    w.paper.icons.Set(line[1],id)
+    _=src.Call("generate_mipmaps")
+    w.textures.Set(id,MakeTexture(src))
+    true
+}
+
+fun LoadPlanAssets(w: ^Workspace) {
+    let d=w.doc
+    let a=w.paper
+    let rows=ReadText(d.palette+"/PlanDisplay.txt").Trim().Split("\n")
+    let h=rows[0].Trim().Split("\t")
+    if h.Len()<6 { return }
+    a.brand=h[4]
+    a.title=h[5]
+    var next: I64 = -2
+    for row in rows {
+        let r=row.Trim().Split("\t")
+        if r.Len()<3 { continue }
+        if r[0]=="ART" && next> -258 {
+            let mark=godot.Mark()
+            if !SourceSprite(w,r,next) {
+                w.missing+=1
+                Println("MAP_ART_MISSING "+r[2])
+            }
+            next-=1
+            godot.ReleaseTo(mark)
+        } else if r[0]=="GROUND" && r.Len()==5 {
+            let key=I64.Parse(r[1]) ?? 0
+            let id=a.icons.Get(r[2]) ?? 0
+            let span=I64.Parse(r[3]) ?? 0
+            let inset=I64.Parse(r[4]) ?? 0
+            if id<0 && d.tiles.Has(key) && span>0 && span<=128 && inset>=0 && inset<40 {
+                a.surfaces.Set(key,GroundRef{id:id;span:span as F64;inset:inset as F64*0.01})
+            }
+        } else if r[0]=="BRIDGE" && r.Len()==5 {
+            let b=Span{x:I64.Parse(r[1]) ?? -1;y:I64.Parse(r[2]) ?? -1;u:I64.Parse(r[3]) ?? -1;v:I64.Parse(r[4]) ?? -1}
+            if Index(d,b.x,b.y)>=0 && Index(d,b.u,b.v)>=0 { a.bridges.Push(b) }
+        } else if r[0]=="INFO" && r.Len()==5 {
+            a.rings.Push(RingNote{key:r[1];name:r[2];text:r[3];tint:PlanRGB(r[4],0x265749)})
+        } else if (r[0]=="LAND" && r.Len()==7) || (r[0]=="LABEL" && r.Len()==5) {
+            let at=Index(d,I64.Parse(r[1]) ?? -1,I64.Parse(r[2]) ?? -1)
+            let tile=I64.Parse(r[3]) ?? 0
+            let width=if r.Len()==7 { I64.Parse(r[5]) ?? -1 } else { 0 }
+            let height=if r.Len()==7 { I64.Parse(r[6]) ?? -1 } else { 0 }
+            if at>=0 && tile>0 && width>=0 && width<=200 && height>=0 && height<=200 {
+                a.landmarks.Push(Landmark{at:at;tile:tile;key:r[4];width:width;height:height})
+            }
+        }
+    }
+    Println("MAP_CLIENT_ART sources="+a.icons.Len().ToString()+" ground="+a.surfaces.Len().ToString()+" spans="+a.bridges.Len().ToString()+" landmarks="+a.landmarks.Len().ToString())
+}
+
+fun PlanSprite(w: ^Workspace, canvas: godot.V, key: String, x: F64, y: F64, width: F64, height: F64) {
+    let ref=match w.paper.icons.Get(key) { .Some(t)=>t; .None=>return }
+    let mark=godot.Mark()
+    let target=godot.Rectangle(x-width*0.5,y-height*0.5,width,height)
+    _=canvas.Call("draw_texture_rect",Texture(w,ref),target,godot.Flag(false))
+    godot.ReleaseTo(mark)
+}
+
+// A crossing is still a connected road in the native object table. If
+// the user edits away a water cell the bridge overlay disappears as well.
+fun SpanActive(d: ^Doc, b: Span) -> Bool {
+    let dy=b.v-b.y
+    let dx=WorldX(b.u,b.v)-WorldX(b.x,b.y)
+    let n=if dy==0 { b.u-b.x } else if dy<0 { -dy } else { dy }
+    if n<1 || n>64 || dy!=0 && dx!=n as F64*0.5 { return false }
+    for j in 0..(n+1) {
+        let y=b.y+(if dy>0 { j } else if dy<0 { -j } else { 0 })
+        let x=(WorldX(b.x,b.y)+j as F64*dx/n as F64) as I64
+        let at=Index(d,x,y)
+        if at<0 { return false }
+        let p=Offset(at)
+        let tile=match d.tiles.Get(d.data[p] as I64) { .Some(t)=>t; .None=>return false }
+        if tile.style!="crossing" || d.data[p+6]==0 { return false }
+    }
+    true
+}
+fun PlanBridges(w: ^Workspace, canvas: godot.V, ox: F64, oy: F64, s: F64) {
+    for b in w.paper.bridges {
+        if !SpanActive(w.doc,b) { continue }
+        let mark=godot.Mark()
+        let x=ox+(WorldX(b.x,b.y)+WorldX(b.u,b.v))*s*0.5
+        let y=oy-(b.y+b.v) as F64*DY*s*0.5
+        let length=(WorldX(b.u,b.v)-WorldX(b.x,b.y))*(if b.v==b.y { 1.0 } else { 2.0 })
+        let angle=if b.y==b.v { 0.24 } else if b.v>b.y { -0.59 } else { 0.59 }
+        let key=if b.y==b.v { "bridge" } else if b.v>b.y { "bridgeUp" } else { "bridgeDown" }
+        _=canvas.Call("draw_set_transform",godot.XY(x,y),godot.Real(angle),godot.XY(1.0,1.0))
+        PlanSprite(w,canvas,key,0.0,0.0,(length+1.67)*s,(if b.v==b.y { 1.56 } else { 2.36 })*s)
+        _=canvas.Call("draw_set_transform",godot.XY(0.0,0.0))
+        godot.ReleaseTo(mark)
+    }
+}

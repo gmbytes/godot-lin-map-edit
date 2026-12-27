@@ -1,0 +1,116 @@
+//! Import, protect linked cells, edit unoccupied terrain, save and reopen.
+import std.fs
+import std.os
+import std.strings
+import godot
+
+// Exercise the visible open/edit/undo/save/open cycle with an optional
+// user's plan. Only scratch copies of the text tables and artwork paths
+// are used. Never save a test brush stroke into the user's actual file.
+fun CheckPlanUI(w: ^Workspace) -> Bool {
+    let file=os.Env("MAP_CHECK_PLAN").Replace("\\","/")
+    if file=="" || os.Env("MAP_CLIENT")=="" { return true }
+    let source=ReadText(file).Trim()
+    let h=source.Split("\n")[0].Trim().Split("\t")
+    if h.Len()!=5 || !SimpleName(h[4]) { return false }
+    let folder="/Config/"+h[4]+"/"
+    let from=file.Slice(0,file.Len()-FilePart(file).Len())+folder
+    _=fs.EnsureDir(w.home+folder)
+    for config in ["PlanDisplay.txt","TerrainEditConfig.txt","CityEditConfig.txt"] {
+        if let .Err(_) = fs.WriteText(w.home+folder+config,ReadText(from+config)) { return false }
+    }
+    let path=w.home+"/Source.hexplan"
+    if let .Err(_) = fs.WriteText(path,source) { return false }
+    _=Node(w,"OpenFile").EmitSignal("file_selected",godot.Str(path))
+    let d=w.doc
+    if !d.plan || !w.planning || !d.writable || w.missing>0 || d.path!=w.home+"/Source.bytes" { return false }
+    for bridge in w.paper.bridges { if !SpanActive(d,bridge) { return false } }
+    for city in d.cities {
+        if city.symbol!="" && !w.paper.icons.Has(city.symbol) { return false }
+    }
+    let menu=Node(w,"Layer")
+    if menu.Call("get_item_count").Integer()!=3 { return false }
+    _=menu.EmitSignal("item_selected",godot.Int(1))
+    if !w.ground || w.planning { return false }
+    _=menu.EmitSignal("item_selected",godot.Int(0))
+    if w.ground || w.planning { return false }
+    _=menu.EmitSignal("item_selected",godot.Int(2))
+    if !w.planning { return false }
+    var pos: I64= -1
+    for i in 0..(d.width*d.height) {
+        if !Protected(d,i) && d.data[Offset(i)+4]==0 { pos=i; break }
+    }
+    if pos<0 { return false }
+    var selected: I64= -1
+    for j in 0..d.brushes.Len() {
+        if let .Some(t)=d.tiles.Get(d.brushes[j]) {
+            if t.kind==4 && t.style=="stream" { selected=j; break }
+        }
+    }
+    if selected<0 { return false }
+    Center(w,pos)
+    let before=Fields(d,pos)
+    _=Node(w,"Palette").EmitSignal("item_selected",godot.Int(selected))
+    if !w.planning || w.mode!=1 { return false }
+    let size=Node(w,"Canvas").Get("size").Position()
+    Mouse(w,true,size.x as F64*0.5,size.y as F64*0.5)
+    Mouse(w,false,size.x as F64*0.5,size.y as F64*0.5)
+    let after=Fields(d,pos)
+    if before==after || d.cursor!=1 { return false }
+    _=Node(w,"Undo").EmitSignal("pressed")
+    if Fields(d,pos)!=before { return false }
+    _=Node(w,"Redo").EmitSignal("pressed")
+    if Fields(d,pos)!=after { return false }
+    _=Node(w,"Save").EmitSignal("pressed")
+    if d.saved!=1 { return false }
+    let copy=d.path
+    _=Node(w,"Primary").EmitSignal("pressed")
+    if w.doc.plan || w.doc.path!=w.primary || menu.Call("get_item_count").Integer()!=2 { return false }
+    _=Node(w,"OpenFile").EmitSignal("file_selected",godot.Str(copy))
+    if !w.planning || Fields(w.doc,pos)!=after || w.missing>0 { return false }
+    Println("MAP_PLAN_UI_OK layers=3 undo+redo+save+reopen")
+    true
+}
+
+fun CheckPlan(dir: String) -> Bool {
+    let rules=dir+"/Config/Example"
+    _=fs.EnsureDir(rules)
+    _=fs.WriteText(rules+"/PlanDisplay.txt","HEXPLAN\t1\t5\t5\tTEST\t图\n")
+    _=fs.WriteText(rules+"/TerrainEditConfig.txt",
+        "2\t1\t-\t草地\t-1\t0\t-\t-\t-\t1\t-\t#ffeeab\tpingyuan\t-\tmeadow\t0\n"+
+        "72\t4\t-\t河道\t-1\t3\t-\t-\t-\t2\t-\t#223344\theliuX\t-\tstream\t0\n"+
+        "11\t2\t-\t资源\t1;2\t0\t-\t-\t-\t2\t-\t#889900\tshikuang\t-\t石\t100\n"+
+        "80\t5\t-\t道路\t1\t0\t11701\t-\t-\t2\t-\t#ffcc77\tchidao\t-\troad\t100\n")
+    let input="HEXPLAN\t1\t5\t5\tExample\n2:72\t2:80\t2\t2\t2:11:2\n2\t2\t2\t2\t2\n2\t2\t2\t2\t2\n2\t2\t2\t2\t2\n2\t2\t2\t2\t2\nCITY\t7\t2\t2\t1"
+    let path=dir+"/Plan.bytes"
+    for bad in [input+"\nCITY\t8\t3\t2\t1",input+"\nCITY\t7\t4\t4\t0",input+"\nCITY\t8\t1\t0\t0",input+"\nCITY\t8\t0\t4\t1",input.Replace("2:11:2","2:11:9")] {
+        if PlanData(box Doc{path:path},dir,bad.Split("\n"))=="" || InUse(path) { return false }
+    }
+    let d=box Doc{path:path}
+    if PlanData(d,dir,input.Split("\n"))!="" || d.cities.Len()!=1 || d.cities[0].size!=7 || d.current.Len()!=0 { return false }
+    if !Protected(d,1) || !Protected(d,12) || Protected(d,24) || !d.plan { return false }
+    if Layer(d.data,Offset(4))!=11 || Layer(d.data,Offset(1))!=80 || Layer(d.data,Offset(0))!=72 { return false }
+    if WriteDoc(d,path,false)!="" { return false }
+    let copy=ReadMap(dir,path,true,"")
+    if copy.error!="" || !SameBytes(copy.data,d.data) { return false }
+    let river=match copy.tiles.Get(72) { .Some(t)=>t; .None=>return false }
+    if river.tint!=0x223344 || river.style!="stream" || Paint(copy,1,river,0,false) || Paint(copy,12,river,0,false) || !Paint(copy,24,river,0,false) { return false }
+    Finish(copy,false)
+    Undo(copy)
+    if !SameBytes(copy.data,d.data) { return false }
+    Redo(copy)
+    if SaveDoc(copy)!="" || !SameBytes(ReadMap(dir,path,true,"").data,copy.data) { return false }
+    Println("MAP_PLAN_OK protected=8 saved=1")
+    // Optional authoring source is read-only. Keep all outputs in MAP_TEST.
+    let file=os.Env("MAP_CHECK_PLAN").Replace("\\","/")
+    if file=="" { return true }
+    let base=file.Slice(0,file.Len()-FilePart(file).Len())
+    let actual=box Doc{path:dir+"/Import.bytes"}
+    let error=PlanData(actual,base,ReadText(file).Trim().Split("\n"))
+    if error!="" { Println("MAP_PLAN_REJECTED "+error); return false }
+    if WriteDoc(actual,actual.path,false)!="" { return false }
+    let opened=ReadMap(base,actual.path,true,"")
+    if opened.error!="" || !opened.plan || !SameBytes(opened.data,actual.data) { return false }
+    Println("MAP_PLAN_ROUNDTRIP "+SizeText(opened.width,opened.height)+" objects="+opened.cities.Len().ToString())
+    true
+}

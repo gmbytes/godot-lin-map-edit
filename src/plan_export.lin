@@ -1,0 +1,135 @@
+//! One-shot render of the open map, using the same draw path as the canvas.
+//! Neither the illustration nor the screenshot is ever loaded as a tile.
+import godot
+import std.fs
+import std.strings
+
+fun ExportPlan(w: ^Workspace) {
+    if !w.doc.plan || w.printing!=0 { return }
+    if w.doc.width*w.doc.height>24576 { Status(w,"仅支持导出不超过 24576 格的规划图"); return }
+    EndDrag(w,false)
+    let file=FilePart(w.doc.path)
+    let base=w.home+"/"+file.Slice(0,file.Len()-6)
+    var name=base+".png"
+    var seq: I64=1
+    for fs.Exists(name) { seq+=1; name=base+"_"+seq.ToString()+".png" }
+    w.output=name
+    w.printing=4
+    _=Node(w,"ExportPlan").Set("disabled",godot.Flag(true))
+    let view=Node(w,"PlanViewport")
+    _=view.Set("size",godot.XY(3312.0,2694.0))
+    _=view.Set("render_target_update_mode",godot.Int(1))
+    _=Node(w,"PlanCanvas").Call("queue_redraw")
+    Status(w,"正在从当前地图生成带坐标的规划图…")
+}
+fun StopExport(w: ^Workspace) {
+    w.printing=0
+    _=Node(w,"ExportPlan").Set("disabled",godot.Flag(false))
+    _=Node(w,"PlanViewport").Set("render_target_update_mode",godot.Int(0))
+    _=Node(w,"PlanViewport").Set("size",godot.XY(4.0,4.0))
+    _=Node(w,"PlanCanvas").Call("queue_redraw")
+}
+fun TickExport(w: ^Workspace) {
+    w.printing-=1
+    if w.printing>0 { return }
+    let img=Node(w,"PlanViewport").Call("get_texture").Call("get_image")
+    if !img.Valid() || img.Call("get_width").Integer()!=3312 || img.Call("get_height").Integer()!=2694 || fs.Exists(w.output) || img.Call("save_png",godot.Str(w.output)).Integer()!=0 || !fs.Exists(w.output) {
+        Status(w,"未能导出规划图，请检查渲染和目录权限")
+        Println("MAP_PLAN_EXPORT_FAILED")
+    } else {
+        Status(w,"已导出   "+w.output)
+        Println("MAP_PLAN_EXPORTED "+w.output)
+    }
+    StopExport(w)
+}
+fun SheetLegend(w: ^Workspace, canvas: godot.V, font: godot.V) {
+    let d=w.doc
+    let cream=0xfff7e1
+    let label=0xc9e0d3
+    let gold=0xffcc79
+    let lx=2876.0
+    Tag(canvas,3051.0,1378.0,426.0,2342.0,0x153e39)
+    Caption(canvas,font,lx,294.0,362.0,44.0,cream,"各环开放顺序",false)
+    Caption(canvas,font,lx,353.0,362.0,24.0,label,"击败本环首领后进入下一环",false)
+    var y=438.0
+    for r in w.paper.rings {
+        if y>1630.0 { break }
+        Rule(canvas,lx,y-38.0,lx+347.0,y-38.0,0x50766a,1.5)
+        Tag(canvas,lx+40.0,y+18.0,80.0,47.0,r.tint)
+        Caption(canvas,font,lx+40.0,y+28.0,80.0,25.0,cream,r.key,true)
+        Caption(canvas,font,lx+106.0,y+31.0,247.0,35.0,cream,r.name,false)
+        Caption(canvas,font,lx,y+90.0,368.0,24.0,label,r.text,false)
+        for c in d.cities {
+            if c.symbol=="boss" && c.badge==r.key {
+                Caption(canvas,font,lx,y+145.0,352.0,26.0,gold,"首领    ("+(c.at%d.width).ToString()+", "+(c.at/d.width).ToString()+")",false)
+            }
+        }
+        y+=225.0
+    }
+    Rule(canvas,lx,1763.0,lx+347.0,1763.0,0x50766a,1.5)
+    Caption(canvas,font,lx,1841.0,361.0,40.0,cream,"地基与交通",false)
+    var row=1927.0
+    for role in ["hall","plaza","barracks","boss"] {
+        for c in d.cities {
+            if c.symbol!=role { continue }
+            let caption=if role=="boss" { "首领据点" } else if role=="barracks" { "常规建筑" } else { c.name }
+            PlanSprite(w,canvas,c.symbol,lx+32.0,row-12.0,if role=="hall" { 96.0 } else { 66.0 },58.0)
+            Caption(canvas,font,lx+89.0,row,164.0,28.0,cream,caption,false)
+            Caption(canvas,font,lx+259.0,row,101.0,27.0,gold,c.size.ToString()+"格",false)
+            row+=79.0
+            break
+        }
+    }
+    var spans: I64=0
+    for b in w.paper.bridges { if SpanActive(d,b) { spans+=1 } }
+    PlanSprite(w,canvas,"bridge",lx+34.0,row-9.0,82.0,43.0)
+    Caption(canvas,font,lx+90.0,row,160.0,28.0,cream,"过河石桥",false)
+    Caption(canvas,font,lx+259.0,row,101.0,27.0,gold,spans.ToString()+"处",false)
+    Rule(canvas,lx,2314.0,lx+347.0,2314.0,0x50766a,1.5)
+    Caption(canvas,font,lx,2383.0,352.0,26.0,label,"道路保留在桥面层",false)
+    Caption(canvas,font,lx,2439.0,352.0,26.0,label,"切换到地表可查桥下水道",false)
+    Caption(canvas,font,lx,2495.0,352.0,26.0,label,"坐标原点位于左下角",false)
+}
+fun DrawSheet(w: ^Workspace) {
+    let d=w.doc
+    let c=Node(w,"PlanCanvas")
+    let font=Node(w,"Canvas").Call("get_theme_default_font")
+    let deep=0x153e39
+    let cream=0xfff7e1
+    let ink=0x224438
+    let sx=2704.8/(d.width as F64+0.5)
+    let sy=2337.6/((d.height as F64+0.3333333)*DY)
+    let s=if sx<sy { sx } else { sy }
+    let ox=1429.0-GridCenterX(d)*s
+    let oy=1378.0+(d.height-1) as F64*DY*s*0.5
+    var bosses: I64=0
+    var resources: I64=0
+    var roads: I64=0
+    for site in d.cities { if site.symbol=="boss" { bosses+=1 } }
+    for i in 0..(d.width*d.height) {
+        if d.data[Offset(i)+3]!=0 { resources+=1 }
+        if d.data[Offset(i)+6]!=0 { roads+=1 }
+    }
+    Block(c,0.0,0.0,3312.0,2694.0,0xf6f3e8)
+    Block(c,0.0,0.0,3312.0,137.0,deep)
+    Caption(c,font,67.0,90.0,1030.0,62.0,cream,w.paper.brand+"    /    "+w.paper.title,false)
+    let summary=(d.cities.Len()-bosses).ToString()+" 座建筑     /     "+bosses.ToString()+" 个首领     /     "+resources.ToString()+" 块资源地     /     "+roads.ToString()+" 格道路"
+    Caption(c,font,1766.0,81.0,1375.0,36.0,0xcce5d7,summary,true)
+    Caption(c,font,2960.0,87.0,655.0,53.0,0xffca76,SizeText(d.width,d.height)+"   六边格",true)
+    DrawPlan(w,c,ox,oy,s,3312.0,2694.0,true)
+    let xstep=1+d.width/24
+    let ystep=1+d.height/24
+    for x in 0..d.width {
+        if x%xstep!=0 { continue }
+        let px=ox+x as F64*s
+        Caption(c,font,px,186.0,100.0,26.0,ink,x.ToString(),true)
+        Caption(c,font,px,2594.0,100.0,26.0,ink,x.ToString(),true)
+    }
+    for y in 0..d.height {
+        if y%ystep==0 { Caption(c,font,36.0,oy-y as F64*DY*s+10.0,63.0,26.0,ink,y.ToString(),true) }
+    }
+    Caption(c,font,38.0,187.0,66.0,23.0,ink,"Y ↑",true)
+    Caption(c,font,2775.0,2594.0,90.0,24.0,ink,"X →",true)
+    Caption(c,font,73.0,2656.0,2400.0,30.0,0x42665c,"建筑名称下方标注环号与占地格数。奇数行向右错半格。",false)
+    SheetLegend(w,c,font)
+}

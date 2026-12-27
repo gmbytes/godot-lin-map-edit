@@ -21,7 +21,7 @@ tooltip_text = "增加列数或行数，保留原坐标和当前修改，生成�
 
 [node name="Browse" type="Button" parent="Files" groups=["@lin"]]
 text = "打开副本"
-tooltip_text = "打开不同尺寸的 .bytes 地图副本"
+tooltip_text = "打开 .bytes 地图副本，或导入 .hexplan 规划，新建可编辑副本"
 
 [node name="Primary" type="Button" parent="Files" groups=["@lin"]]
 visible = false
@@ -47,6 +47,11 @@ tooltip_text = "Ctrl+Y"
 
 [node name="Layer" type="OptionButton" parent="Files" groups=["@lin"]]
 tooltip_text = "切换显示图层。地表位于资源与山河下方"
+
+[node name="ExportPlan" type="Button" parent="Files" groups=["@lin"]]
+visible = false
+text = "导出规划图"
+tooltip_text = "从当前格子和对象导出带坐标与图例的 PNG，保存在本地地图目录"
 
 [node name="Folder" type="Button" parent="Files" groups=["@lin"]]
 text = "地图目录"
@@ -137,6 +142,14 @@ focus_mode = 2
 mouse_default_cursor_shape = 3
 texture_filter = 2
 
+[node name="BrushTip" type="Control" parent="Center/Stage/Canvas" groups=["@lin"]]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
 [node name="Inspect" type="Label" parent="Center/Stage" groups=["@lin"]]
 clip_text = true
 text = "滚轮缩放   右键平移   Alt 取样   Esc 取消"
@@ -154,11 +167,11 @@ file_mode = 2
 use_native_dialog = true
 
 [node name="OpenFile" type="FileDialog" parent="." groups=["@lin"]]
-title = "打开地图副本"
+title = "打开地图副本或导入规划"
 access = 2
 file_mode = 0
 use_native_dialog = true
-filters = PackedStringArray("*.bytes ; 地图副本")
+filters = PackedStringArray("*.bytes,*.hexplan ; 地图副本或六边格规划")
 
 [node name="Destination" type="FileDialog" parent="." groups=["@lin"]]
 title = "另存为新的地图副本"
@@ -258,3 +271,15 @@ text = " "
 [node name="GridNote" type="Label" parent="GridSetup/Form" groups=["@lin"]]
 theme_override_colors/font_color = Color(0.78, 0.86, 0.96, 1)
 text = "新图将保存在本地地图目录。"
+
+[node name="PlanViewport" type="SubViewport" parent="." groups=["@lin"]]
+disable_3d = true
+size = Vector2i(4, 4)
+render_target_update_mode = 0
+
+[node name="PlanCanvas" type="Control" parent="PlanViewport" groups=["@lin"]]
+offset_right = 3312.0
+offset_bottom = 2694.0
+mouse_filter = 2
+texture_filter = 4
+texture_repeat = 2

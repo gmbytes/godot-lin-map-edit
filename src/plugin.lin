@@ -23,6 +23,10 @@ struct Workspace {
     scale: F64 = 32.0
     fit: Bool = true
     ground: Bool = false
+    planning: Bool = false
+    paper: ^PlanArt = box PlanArt{}
+    printing: I64 = 0
+    output: String = ""
     drawn: Bool = false
     cx: F64 = 0.0
     cy: F64 = 0.0
@@ -114,6 +118,9 @@ fun Mount() {
     }
     Wire(Node(w,"DoubleGrid"),"pressed",35)
     Wire(Node(w,"GridColumns"),"text_submitted",36)
+    Wire(Node(w,"ExportPlan"),"pressed",37)
+    Wire(Node(w,"PlanCanvas"),"draw",38)
+    Wire(Node(w,"BrushTip"),"draw",39)
     for name in ["GridRows","GridName"] { _ = Node(w,"GridSetup").Call("register_text_enter",Node(w,name)) }
     for n in GridPresets() { Wire(Node(w,"Square"+n.ToString()),"pressed",100+n) }
     for name in ["综合图层","仅看地表"] {

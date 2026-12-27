@@ -60,7 +60,10 @@ fun Draw(w: ^Workspace, mini: Bool) {
     let s = if mini { FitScale(d,width,height) } else { w.scale }
     let ox = width*0.5-(if mini { GridCenterX(d) } else { w.cx })*s
     let oy = height*0.5+(if mini { (d.height-1) as F64*DY*0.5 } else { w.cy })*s
-    if mini || s < 19.0 {
+    let custom = d.plan && !mini && (d.width*d.height<=24576 || s>=10.0)
+    if custom {
+        DrawPlan(w,canvas,ox,oy,s,width,height,w.planning)
+    } else if mini || s < 19.0 {
         let rect = godot.Rectangle(ox-(if d.height == 1 { 0.5 } else { 0.25 })*s,oy-(d.height as F64-0.5)*s*DY,d.width as F64*s,d.height as F64*DY*s)
         _ = canvas.Call("draw_texture_rect",w.overview.Read(),rect,godot.Flag(false))
         if mini {
@@ -84,7 +87,7 @@ fun Draw(w: ^Workspace, mini: Bool) {
             godot.ReleaseTo(mark)
         }
     }
-    if s >= 2.0 {
+    if s >= 2.0 && !(custom && w.planning) {
         let font = canvas.Call("get_theme_default_font")
         for c in d.cities {
             let y = c.at/d.width
@@ -100,6 +103,18 @@ fun Draw(w: ^Workspace, mini: Bool) {
             godot.ReleaseTo(mark)
         }
     }
+}
+
+// With 6,400 textured hexes in view the pointer should not invalidate
+// the whole map. Paint, undo, zoom and camera changes still redraw both.
+fun DrawBrush(w: ^Workspace) {
+    let d=w.doc
+    if d.width<=0 || w.scale<=0.0 || w.hover<0 { return }
+    let canvas=Node(w,"BrushTip")
+    let size=canvas.Get("size").Position()
+    let s=w.scale
+    let ox=size.x as F64*0.5-w.cx*s
+    let oy=size.y as F64*0.5+w.cy*s
     if w.hover >= 0 {
         let row = w.hover/d.width
         let q = w.hover%d.width-row/2
@@ -124,7 +139,7 @@ fun Inspect(w: ^Workspace, at: I64) {
     var change = ""
     if w.mode != 0 {
         if let .Some(t) = d.tiles.Get(w.brush) {
-            if t.kind != 1 && Protected(d,at) {
+            if t.kind != 1 && Protected(d,at) || d.plan && Read32(d.data,p+31)!=0 {
                 change = "   关联对象受保护"
             } else if t.kind == 2 && d.data[p+1] != 0 {
                 change = "   地形阻挡资源"
@@ -134,7 +149,20 @@ fun Inspect(w: ^Workspace, at: I64) {
             }
         }
     }
-    Label(w,"Inspect",desc+change+"    州 "+Read32(d.data,p+7).ToString()+"    郡 "+Read32(d.data,p+15).ToString()+"    区 "+Read32(d.data,p+23).ToString())
+    if d.plan {
+        let link=Read32(d.data,p+31)
+        var note=""
+        if link!=0 {
+            for c in d.cities {
+                if c.id==link { note=c.name+"   "+c.badge+"   "+c.size.ToString()+"格    ID "+c.id.ToString(); break }
+            }
+        } else if d.data[p+6]!=0 {
+            if let .Some(t)=d.tiles.Get(d.data[p] as I64) { note="下层  "+t.title }
+        } else if d.data[p+3]!=0 { note="Lv. "+d.data[p+5].ToString() }
+        Label(w,"Inspect",desc+"    "+note+change)
+    } else {
+        Label(w,"Inspect",desc+change+"    州 "+Read32(d.data,p+7).ToString()+"    郡 "+Read32(d.data,p+15).ToString()+"    区 "+Read32(d.data,p+23).ToString())
+    }
 }
 
 fun Stroke(w: ^Workspace, at: I64) {
@@ -234,7 +262,7 @@ fun Input(w: ^Workspace, v: godot.V, mini: Bool) {
     if at != w.hover {
         w.hover = at
         if at >= 0 { Inspect(w,at) }
-        _ = canvas.Call("queue_redraw")
+        _ = Node(w,"BrushTip").Call("queue_redraw")
     }
     if !button {
         if w.drag == 1 { Stroke(w,at) }
@@ -250,7 +278,8 @@ fun Input(w: ^Workspace, v: godot.V, mini: Bool) {
     if key == 2 || key == 3 || godot.Singleton("Input").Call("is_key_pressed",godot.Int(32)).Boolean() { w.drag = 2; return }
     if key != 1 { return }
     if at >= 0 && v.Get("alt_pressed").Boolean() { Sample(w,at); return }
-    if at >= 0 && (w.scale < 19.0 || w.mode == 0 && v.Get("double_click").Boolean()) {
+    let minimum=if d.plan && d.width*d.height<=24576 { 10.0 } else { 19.0 }
+    if at >= 0 && (w.scale < minimum || w.mode == 0 && v.Get("double_click").Boolean()) {
         if w.mode != 0 || v.Get("double_click").Boolean() {
             Center(w,at)
             Status(w,if w.mode == 0 { "已放大到目标格，选择左侧笔刷开始绘制" } else { "已放大到目标格，左键绘制" })

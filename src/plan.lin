@@ -1,0 +1,177 @@
+//! Optional tab-separated authoring plan. Only the editor constructs the map.
+//! Ground, obstacle and resource strokes use Paint. Object records are rebuilt
+//! before publishing the new pair, never over an open or previously saved file.
+import std.fs
+import std.strings
+import std.os
+import godot
+
+fun PlanRGB(s: String, fallback: I64) -> I64 {
+    if s.Len()!=7 || !s.StartsWith("#") { return fallback }
+    var color: I64 = 0
+    for i in 1..7 {
+        let a=s.ByteAt(i) as I64
+        if a>=48 && a<=57 { color=color*16+(a-48)
+        } else if a>=65 && a<=70 { color=color*16+(a-55)
+        } else if a>=97 && a<=102 { color=color*16+(a-87)
+        } else { return fallback }
+    }
+    color
+}
+
+fun PaletteDir(d: ^Doc, dir: String) -> String {
+    let normal=dir+"/Config/"+d.profile
+    if d.path=="" || fs.Exists(normal+"/TerrainEditConfig.txt") {
+        d.plan=ReadText(normal+"/PlanDisplay.txt").Trim().StartsWith("HEXPLAN\t1\t")
+        return normal
+    }
+    // An opt-in authoring palette travels next to a map. Never select a new
+    // resource root or write configuration into the Unity project.
+    let base=d.path.Slice(0,d.path.Len()-FilePart(d.path).Len())
+    let local=os.Env("LOCALAPPDATA").Replace("\\","/")
+    for path in [base+"Config/"+d.profile,local+"/GodotLin/MapEdit/Config/"+d.profile] {
+        if ReadText(path+"/PlanDisplay.txt").Trim().StartsWith("HEXPLAN\t1\t") {
+            d.plan=true
+            return path
+        }
+        if os.Env("MAP_TEST")!="" || local=="" { break }
+    }
+    normal
+}
+
+fun PlanWord(b: List[U8], value: I64) {
+    let p=b.Len()
+    for _ in 0..4 { b.Push(0) }
+    Write32(b,p,value)
+}
+
+fun PlanTile(d: ^Doc, at: I64, raw: String, roads: List[I64]) -> Bool {
+    let items=raw.Split(":")
+    if items.Len()==0 || items.Len()>3 { return false }
+    let base=match d.tiles.Get(I64.Parse(items[0]) ?? -1) { .Some(t)=>t; .None=>return false }
+    if base.kind!=1 { return false }
+    if base.id!=2 && !Paint(d,at,base,0,false) { return false }
+    if items.Len()==1 { return true }
+    let tile=match d.tiles.Get(I64.Parse(items[1]) ?? -1) { .Some(t)=>t; .None=>return false }
+    let p=Offset(at)
+    if tile.kind==5 {
+        if items.Len()!=2 || tile.point<1 || tile.point>2147483647 { return false }
+        d.data[p+4]=5
+        d.data[p+5]=1
+        d.data[p+6]=tile.id as U8
+        roads.Push(at)
+        return true
+    }
+    if tile.kind==2 && items.Len()==3 {
+        return Paint(d,at,tile,I64.Parse(items[2]) ?? 0,false)
+    }
+    (tile.kind==3 || tile.kind==4) && items.Len()==2 && Paint(d,at,tile,0,false)
+}
+
+// The table stores the centre first, followed by the exact axial disc.
+// Refuse a partially out-of-bounds site or a single shared occupied cell.
+fun PlanCity(d: ^Doc, cells: List[String], ids: Map[I64,Bool]) -> Bool {
+    if cells.Len()!=5 || cells[0]!="CITY" { return false }
+    let id=I64.Parse(cells[1]) ?? 0
+    let x=I64.Parse(cells[2]) ?? -1
+    let y=I64.Parse(cells[3]) ?? -1
+    let r=I64.Parse(cells[4]) ?? -1
+    let center=Index(d,x,y)
+    if center<0 || id<=0 || id>2147483647 || r<0 || r>127 || r>=d.width || r>=d.height || ids.Has(id) { return false }
+    ids.Set(id,true)
+    let b=d.data
+    let count=1+3*r*(r+1)
+    // Same city header as an editor-built 05 05 00 00 land settlement.
+    PlanWord(b,0x05050000)
+    PlanWord(b,id)
+    PlanWord(b,center)
+    PlanWord(b,count)
+    PlanWord(b,center)
+    let q=x-y/2
+    for j in (-r)..(r+1) {
+        for i in (-r)..(r+1) {
+            if i+j < -r || i+j>r { continue }
+            let at=Index(d,q+i+(y+j)/2,y+j)
+            if at<0 { return false }
+            let p=Offset(at)
+            if b[p+4]!=0 || Read32(b,p+31)!=0 { return false }
+            Write32(b,p+31,id)
+            if at!=center { PlanWord(b,at) }
+        }
+    }
+    PlanWord(b,0)
+    true
+}
+
+fun PlanData(d: ^Doc, dir: String, rows: List[String]) -> String {
+    if rows.Len()==0 { return "缺少规划文件头" }
+    let header=rows[0].Trim().Split("\t")
+    if header.Len()!=5 || header[0]!="HEXPLAN" || header[1]!="1" || !SimpleName(header[4]) { return "无法识别的规划文件头" }
+    d.width=I64.Parse(header[2]) ?? 0
+    d.height=I64.Parse(header[3]) ?? 0
+    d.profile=header[4]
+    let problem=SizeProblem(d.width,d.height)
+    if problem!="" { return problem }
+    let count=d.width*d.height
+    if count>262144 || rows.Len()<1+d.height { return "规划最多 262144 格，需按左下原点填写全部行" }
+    if !LoadTerrain(d,dir) { return "缺少规划图块配置 Config/"+d.profile }
+    if !d.plan { return "该配置未启用规划模式，请检查 PlanDisplay.txt" }
+    let initial=BuildGrid(d,box Doc{},dir)
+    if initial!="" { return initial }
+    let roads: List[I64]=[]
+    for y in 0..d.height {
+        let row=rows[y+1].Trim().Split("\t")
+        if row.Len()!=d.width { return "规划列数不符，行 Y="+y.ToString() }
+        for x in 0..d.width {
+            if !PlanTile(d,Index(d,x,y),row[x],roads) {
+                return "无效地形或层级，格 ("+x.ToString()+", "+y.ToString()+")"
+            }
+        }
+    }
+    // Imported streets and foundations are part of the new document, not
+    // undo history, otherwise undo could leave its object tables dangling.
+    d.current=[]
+    let b=d.data
+    for _ in 0..EMPTY_TABLES { _=b.Pop() }
+    let start=1+d.height
+    if rows.Len()-start>count { return "规划对象数量超出格数" }
+    PlanWord(b,rows.Len()-start)
+    let seen: Map[I64,Bool]=Map.New()
+    for i in start..rows.Len() {
+        if !PlanCity(d,rows[i].Trim().Split("\t"),seen) {
+            return "地基编号、占地或边界冲突，规划文件第 "+(i+1).ToString()+" 行"
+        }
+    }
+    PlanWord(b,0)
+    PlanWord(b,0)
+    PlanWord(b,roads.Len())
+    for at in roads {
+        let rule=match d.tiles.Get(b[Offset(at)+6] as I64) { .Some(t)=>t; .None=>return "道路未配置" }
+        b.Push(18)
+        PlanWord(b,at)
+        PlanWord(b,rule.point)
+    }
+    for _ in 0..5 { PlanWord(b,0) }
+    if !ValidGrid(d) || !Objects(d,dir,d.width,count) { return "规划对象表校验失败" }
+    ""
+}
+
+fun OpenPlan(w: ^Workspace, dir: String, path: String) {
+    let file=FilePart(path)
+    if file.Len()<=8 || !file.ToAsciiLower().EndsWith(".hexplan") { Status(w,"请选择 .hexplan 文件"); return }
+    let base=file.Slice(0,file.Len()-8)
+    if GridPath(w,base)=="" { Status(w,"请使用有效的规划文件名"); return }
+    let info=match fs.Stat(path) { .Ok(v)=>v; .Err(_)=>{ Status(w,"找不到规划文件"); return } }
+    if !info.isFile || info.size>16777216 || info.size==0 { Status(w,"规划文件长度无效"); return }
+    let d=box Doc{path:w.home+"/"+FreeName(w.home,base)}
+    let input=ReadText(path).Trim()
+    if input=="" { Status(w,"无法读取规划文件");return }
+    let problem=PlanData(d,dir,input.Split("\n"))
+    if problem!="" { Status(w,problem); Println("MAP_PLAN_REFUSED "+problem);return }
+    let err=WriteDoc(d,d.path,false)
+    if err!="" { Status(w,err);return }
+    let checked=ReadMap(dir,d.path,true,"")
+    if checked.error!="" || !SameBytes(checked.data,d.data) { Status(w,"新图回读未通过，请检查目录");return }
+    DisplayDoc(w,dir,checked,"规划已导入可编辑副本并完成回读   "+FilePart(d.path))
+    Println("MAP_PLAN_IMPORTED "+d.path+" cells="+(d.width*d.height).ToString()+" objects="+d.cities.Len().ToString())
+}
